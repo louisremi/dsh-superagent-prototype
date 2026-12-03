@@ -72,10 +72,20 @@ async function readBody(req: IncomingMessage, maxBytes = 128 * 1024): Promise<un
 function json(res: ServerResponse, status: number, value: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }); res.end(JSON.stringify(value))
 }
-export function sameOrigin(req: Pick<IncomingMessage, 'headers'>, port: number): boolean {
+/**
+ * Hosts a reverse proxy (for example tsdproxy) presents for this panel, from `DSH_SUPERAGENT_TRUSTED_HOSTS`, comma-separated.
+ * DSH's own Host/Origin fence and login cookie still apply to these requests; this only lets the panel's API answer them.
+ */
+export function trustedHosts(value = process.env.DSH_SUPERAGENT_TRUSTED_HOSTS): string[] {
+  return (value ?? '').split(',').map(host => host.trim().toLowerCase()).filter(Boolean)
+}
+export function sameOrigin(req: Pick<IncomingMessage, 'headers'>, port: number, trusted: readonly string[] = trustedHosts()): boolean {
   const host = req.headers.host
-  if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return false
-  return req.headers['x-orchestrator-request'] === '1' && (req.headers.origin === undefined || req.headers.origin === `http://${host}`)
+  if (req.headers['x-orchestrator-request'] !== '1' || host === undefined) return false
+  const origin = req.headers.origin
+  if (host === `127.0.0.1:${port}` || host === `localhost:${port}`) return origin === undefined || origin === `http://${host}`
+  if (!trusted.includes(host.toLowerCase())) return false
+  return origin === undefined || origin.toLowerCase() === `https://${host.toLowerCase()}` || origin.toLowerCase() === `http://${host.toLowerCase()}`
 }
 /** Maps errors to HTTP status codes and structured payloads that the panel localizes in the interface language. */
 function failure(error: unknown): [number, Record<string, unknown>] {
