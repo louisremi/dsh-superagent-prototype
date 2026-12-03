@@ -67,6 +67,41 @@ export async function observePull(ctx: SourceContext, pr: Pull): Promise<boolean
   ctx.threads.describe(`github:${pr.number}`, { facts: { autoMerge: !ended && pr.auto_merge != null ? AUTO_MERGE_ON : null } })
   return ended
 }
+/** The Issue an open ticket started on: its origin Trigger came from a GitHub Issue or one of its comments, not from a PR. */
+export function originIssue(ctx: Pick<SourceContext, 'triggers'>, ticket: Pick<Ticket, 'origin'>): number | undefined {
+  const trigger = ctx.triggers.get(ticket.origin.triggerId)
+  if (trigger?.source !== SOURCE || trigger.meta.isPr !== false) return undefined
+  const number = trigger.meta.number
+  return typeof number === 'number' && Number.isInteger(number) && number > 0 ? number : undefined
+}
+/**
+ * The PR body with a `Closes #<issue>` line appended, so merging the PR into the default branch closes the Issue; undefined
+ * when the body already names the Issue with a GitHub closing keyword (by `#n`, `owner/name#n` or Issue URL), or opts out
+ * with `Refs #n` / `Part of #n` because the PR resolves the Issue only in part.
+ */
+export function closingBody(body: string | null | undefined, issue: number): string | undefined {
+  const ref = `(?:[\\w.-]+/[\\w.-]+)?#${issue}(?!\\d)|https://github\\.com/[\\w.-]+/[\\w.-]+/issues/${issue}(?!\\d)`
+  const text = body ?? ''
+  if (new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b\\s*:?\\s*(?:${ref})`, 'i').test(text)) return undefined
+  if (new RegExp(`\\b(?:refs?|part of)\\b\\s*:?\\s*(?:${ref})`, 'i').test(text)) return undefined
+  return `${text.trimEnd()}${text.trim() ? '\n\n' : ''}Closes #${issue}`
+}
+/**
+ * Links an open PR the agent opened for a ticket to the Issue the ticket started on, by appending `Closes #<issue>` to its
+ * description when it lacks a closing reference (see `closingBody`). Idempotent: polled with the ticket's PRs every round.
+ * @returns whether the PR description was changed.
+ */
+export async function linkOriginIssue(ctx: SourceContext, pr: Pull, signal?: AbortSignal): Promise<boolean> {
+  if (pr.state !== 'open' || pr.merged || !agentPull(pr, ctx.deployment)) return false
+  const thread = `${SOURCE}:${pr.number}`
+  const ticket = ctx.tickets.open().find(item => item.follows?.some(follow => follow.thread === thread && follow.own && !follow.closed))
+  const issue = ticket && originIssue(ctx, ticket)
+  if (!issue) return false
+  const body = closingBody(pr.body, issue)
+  if (body === undefined) return false
+  await ctx.commands.withSignal(signal).api(z.unknown(), `pulls/${pr.number}`, '--method', 'PATCH', '-f', `body=${body}`)
+  return true
+}
 function bind(ctx: SourceContext, ticketId: string, pr: Pull, own: boolean): void {
   ctx.atomic(() => {
     ctx.tickets.bindThread(ticketId, { source: SOURCE, id: String(pr.number) }, own)

@@ -6,7 +6,7 @@ import { KV } from '../src/kv.ts'
 import { apply as applyFeishu, pollThreads as pollFeishuThreads } from '../src/sources/feishu.ts'
 import { runFeishu } from '../src/sources/feishu-loops.ts'
 import { commentTrigger, githubAddress, githubChannel, issueTrigger, type GithubComment, type GithubIssue } from '../src/sources/github-trigger.ts'
-import { claimPull, observePull, pullEndNotices, pullOf, ticketBranch, type Pull } from '../src/sources/github-pull.ts'
+import { claimPull, closingBody, linkOriginIssue, observePull, pullEndNotices, pullOf, ticketBranch, type Pull } from '../src/sources/github-pull.ts'
 import { ciCounts, ciFact, ciSummary } from '../src/sources/github-read.ts'
 import { apply as applyGithub, githubKind, pollFailure, pollRound } from '../src/sources/github.ts'
 import { pollThreads as pollGithubThreads } from '../src/sources/github.ts'
@@ -456,6 +456,53 @@ describe('github source', () => {
       follows: [{ thread: 'github:21', own: true }, { thread: 'github:22', own: true, closed: { at: '2026-09-02T00:00:00.000Z', outcome: 'closed' } }] })
     await observePull(h, agentsPull(22, 'agent/fix-5'))
     expect(h.store.tickets.get('t5')!.follows).toEqual([{ thread: 'github:21', own: true }, { thread: 'github:22', own: true }])
+    h.store.close()
+  })
+  it('appends a closing reference to the Issue unless the PR body already closes it or names it as partial', () => {
+    expect(closingBody('Fixes the margin.', 7)).toBe('Fixes the margin.\n\nCloses #7')
+    expect(closingBody(null, 7)).toBe('Closes #7')
+    expect(closingBody('  \n', 7)).toBe('Closes #7')
+    // Mentions that GitHub does not read as closing ones still get the line.
+    expect(closingBody('Follows up on https://github.com/acme/widgets/issues/7.', 7)).toMatch(/\n\nCloses #7$/)
+    expect(closingBody('Closes #70', 7)).toMatch(/\n\nCloses #7$/)
+    for (const body of ['Closes #7', 'fixes: #7', 'Resolved acme/widgets#7', 'Fix https://github.com/acme/widgets/issues/7',
+      'Refs #7: the dark theme remains', 'Part of #7']) {
+      expect(closingBody(body, 7), body).toBeUndefined()
+    }
+  })
+  it('links the agent\'s PR to the Issue its ticket started on, once, and only for its own open PR', async () => {
+    const h = host()
+    const issue = issueTrigger({ number: 7, title: 'Margin', body: '@agent-bot fix it', user: { login: 'alice', type: 'User' },
+      created_at: '2026-09-01T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/7' }, 'agent-bot')
+    h.store.triggers.save(issue)
+    h.store.tickets.save({ ...openTicket('t7'), execution: execution('fix-7'), origin: { triggerId: issue.id, triggerIds: [issue.id] } })
+    const api = vi.spyOn(h.commands, 'api').mockResolvedValue({} as never)
+    const pr = { ...agentsPull(40, 'agent/fix-7'), body: 'Fixes the margin.' }
+    // Not followed by the ticket yet: nothing to link.
+    expect(await linkOriginIssue(h, pr)).toBe(false)
+    expect(claimPull(h, 't7', pr)).toBeUndefined()
+    expect(await linkOriginIssue(h, pr)).toBe(true)
+    expect(api).toHaveBeenCalledWith(expect.anything(), 'pulls/40', '--method', 'PATCH', '-f', 'body=Fixes the margin.\n\nCloses #7')
+    api.mockClear()
+    // The next poll reads the edited body and leaves it alone; so does a body that marks the fix as partial.
+    expect(await linkOriginIssue(h, { ...pr, body: 'Fixes the margin.\n\nCloses #7' })).toBe(false)
+    expect(await linkOriginIssue(h, { ...pr, body: 'Refs #7: only the header' })).toBe(false)
+    // A merged PR, or a PR of someone else, is never edited.
+    expect(await linkOriginIssue(h, { ...endedPull(40, '2026-09-02T00:00:00Z'), user: pr.user, head: pr.head })).toBe(false)
+    expect(await linkOriginIssue(h, { ...pr, user: { login: 'carol' } })).toBe(false)
+    expect(api).not.toHaveBeenCalled()
+    h.store.close()
+  })
+  it('does not link a PR to an Issue when its ticket started on a PR', async () => {
+    const h = host()
+    h.store.triggers.save({ id: 'from-pr', source: 'github', threads: [{ source: 'github', id: '30' }], actor: { source: 'github', id: 'alice' },
+      human: true, at: '2026-09-01T00:00:00Z', text: 'fix', meta: { number: 30, isPr: true } } as Trigger)
+    h.store.tickets.save({ ...openTicket('t8'), execution: execution('fix-8'), origin: { triggerId: 'from-pr', triggerIds: ['from-pr'] } })
+    const pr = agentsPull(41, 'agent/fix-8')
+    expect(claimPull(h, 't8', pr)).toBeUndefined()
+    const api = vi.spyOn(h.commands, 'api')
+    expect(await linkOriginIssue(h, pr)).toBe(false)
+    expect(api).not.toHaveBeenCalled()
     h.store.close()
   })
   it('ends a ticket when its own PR merges, though the PR it started from is still open', async () => {

@@ -97,6 +97,8 @@ Reviews without a body, such as approvals, also arrive as Triggers and can wake 
 
 A Ticket follows the pull request it started from once its Executor reports it. It also follows each pull request opened from its branch once reported by the Executor or found by the GitHub Source. Reopened pull requests are followed again.
 
+When the Ticket started on an Issue, the GitHub Source appends `Closes #<number>` to the description of each open pull request the Ticket opened, so merging it into the default branch closes the Issue. It leaves the description alone when it already names the Issue with a closing keyword, or with `Refs #<number>` or `Part of #<number>` because the pull request resolves the Issue only in part.
+
 The Ticket is done when none of the pull requests it opened remain open. If it opened none, all pull requests it follows must be closed. It then ends with the outcome of the last relevant close and keeps its Subscriptions, allowing a later human comment to resume it.
 
 A close does not end the Ticket while resumed, retried or recovered work is unfinished. It also waits if the Executor acknowledged or answered a follow-up it owns but has not since made a non-progress Report or ended a turn after reading that message. A later `ready` Report ends the Ticket once the same pull-request completion rule is satisfied.
