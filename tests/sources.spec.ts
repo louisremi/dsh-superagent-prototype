@@ -1133,18 +1133,17 @@ describe('feishu event consumer', () => {
   const event = (id: string, chat: string, type: 'group' | 'p2p') => JSON.stringify({ message_id: id, chat_id: chat, chat_type: type,
     sender_id: 'ou_alice', sender_type: 'user', content: 'fix it', create_time: String(Date.now()),
     ...type === 'group' ? { mentions: [{ id: 'ou_bot', name: 'Bot' }] } : {} })
-  // Fork: commented out because it fails on this deployment and the fork never uses the Feishu Source.
-  // it('takes in the event lines it reads, records each chat as direct or not, and reports a malformed line without stopping', async () => {
-  //   writeFileSync(join(dir, 'events'), [event('om_1', 'oc_group', 'group'), event('om_2', 'oc_dm', 'p2p'), 'not json',
-  //     event('om_3', 'oc_group', 'group')].join('\n') + '\n')
-  //   const { ctx, health, store } = consumerSource(cli('events'))
-  //   running = runFeishu(ctx, controller.signal)
-  //   await vi.waitFor(() => expect(store.triggers.get(feishuTriggerId('om_3'))).toBeDefined(), until)
-  //   expect(['om_1', 'om_2'].map(id => store.triggers.get(feishuTriggerId(id))?.meta.direct)).toEqual([false, true])
-  //   expect(store.get(KV.feishu.chats)).toEqual({ oc_group: false, oc_dm: true })
-  //   expect(health.feishu).toMatchObject({ state: 'error', detail: expect.stringContaining('JSON') })
-  //   controller.abort(); await running; store.close()
-  // }, 20_000)
+  it('takes in the event lines it reads, records each chat as direct or not, and reports a malformed line without stopping', async () => {
+    writeFileSync(join(dir, 'events'), [event('om_1', 'oc_group', 'group'), event('om_2', 'oc_dm', 'p2p'), 'not json',
+      event('om_3', 'oc_group', 'group')].join('\n') + '\n')
+    const { ctx, health, store } = consumerSource(cli('events'))
+    running = runFeishu(ctx, controller.signal)
+    await vi.waitFor(() => expect(store.triggers.get(feishuTriggerId('om_3'))).toBeDefined(), until)
+    expect(['om_1', 'om_2'].map(id => store.triggers.get(feishuTriggerId(id))?.meta.direct)).toEqual([false, true])
+    expect(store.get(KV.feishu.chats)).toEqual({ oc_group: false, oc_dm: true })
+    expect(health.feishu).toMatchObject({ state: 'error', detail: expect.stringContaining('JSON') })
+    controller.abort(); await running; store.close()
+  }, 20_000)
   it('drops the events it reads once the Source is off', async () => {
     writeFileSync(join(dir, 'events'), event('om_9', 'oc_group', 'group') + '\n')
     const { ctx, health, store, turnOff } = consumerSource(cli('late'))
