@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { z } from 'zod'
-import { registerHttp, sameOrigin, trustedHosts } from '../src/app/http.ts'
+import { publishedPort, registerHttp, sameOrigin, trustedHosts } from '../src/app/http.ts'
 import { PromptConflict } from '../src/app/prompts.ts'
 import { SettingsConflict } from '../src/app/settings.ts'
 import type { HttpHost } from '../src/app/http.ts'
@@ -95,6 +95,31 @@ it('also answers a same-origin request through a trusted proxy host', () => {
   // Without configured hosts, only loopback answers.
   expect(sameOrigin({ headers: { host: 'panel.example.ts.net', 'x-orchestrator-request': '1' } }, 3082, [])).toBe(false)
   expect(sameOrigin({ headers: { host: '127.0.0.1:3082', 'x-orchestrator-request': '1' } }, 3082, [])).toBe(true)
+})
+
+it('accepts only the explicit container-published loopback port with a matching Origin', async () => {
+  const previous = process.env.DSH_SUPERAGENT_PUBLIC_PORT
+  const call = serve({ sessions: { delivery: async () => 'injected' }, engine: { unsubscribe: () => true } })
+  try {
+    process.env.DSH_SUPERAGENT_PUBLIC_PORT = '3179'
+    expect(await call('POST', 'threads/github%3A1/unsubscribe', undefined,
+      { host: '127.0.0.1:3179', origin: 'http://127.0.0.1:3179' })).toMatchObject({ status: 200 })
+    for (const headers of [{ host: '127.0.0.1:3179', origin: 'http://evil.example' },
+      { host: 'evil.example:3179' }, { host: '127.0.0.1:9999' }])
+      expect(await call('POST', 'threads/github%3A1/unsubscribe', undefined, headers)).toMatchObject({ status: 403 })
+    process.env.DSH_SUPERAGENT_PUBLIC_PORT = '65536'
+    expect(await call('POST', 'threads/github%3A1/unsubscribe', undefined, { host: '127.0.0.1:65536' })).toMatchObject({ status: 403 })
+  } finally {
+    if (previous === undefined) delete process.env.DSH_SUPERAGENT_PUBLIC_PORT
+    else process.env.DSH_SUPERAGENT_PUBLIC_PORT = previous
+  }
+  expect([undefined, '', '0', '080', '65536', 'x', '3082'].map(value => publishedPort(value)))
+    .toEqual([undefined, undefined, undefined, undefined, undefined, undefined, 3082])
+  // A published port and trusted proxy hosts combine: each admits its own Host, nothing else.
+  const check = (host: string, origin?: string) => sameOrigin({ headers: { 'x-orchestrator-request': '1', host, origin } }, 3082, ['panel.example.ts.net'], 3179)
+  expect([check('localhost:3179', 'http://localhost:3179'), check('panel.example.ts.net', 'https://panel.example.ts.net'), check('127.0.0.1:3082')])
+    .toEqual([true, true, true])
+  expect([check('panel.example.ts.net:3179'), check('127.0.0.1:3179', 'https://127.0.0.1:3179')]).toEqual([false, false])
 })
 
 it('answers a prompt save that lost a race with 409, and a settings body over 128 KiB with 400', async () => {

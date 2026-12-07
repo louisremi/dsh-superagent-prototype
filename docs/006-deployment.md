@@ -160,7 +160,12 @@ Setup must succeed before polling or work starts. Overview lists missing require
 
 The panel uses a local HTTP API that agents can also call. `SETUP.md` uses it to save settings, and the service script reads `GET state`.
 
-Send requests to `http://127.0.0.1:<port>/orchestrator/api/` with `x-orchestrator-request: 1`. The host must be `127.0.0.1:<port>` or `localhost:<port>`. Missing headers or an `Origin` from another site receive 403.
+Send requests to `http://127.0.0.1:<port>/orchestrator/api/` with `x-orchestrator-request: 1`, signed in to DeepSeek Harness as its owner (the panel's login cookie). The host must be `127.0.0.1:<port>` or `localhost:<port>`. Missing headers or an `Origin` from another site receive 403; a request without a valid login receives 401, and one from a signed-in principal other than the owner, such as a share viewer, receives 403.
+
+Two environment variables of the dsh process admit other hosts, each with an `Origin` that matches it or none:
+
+- `DSH_SUPERAGENT_PUBLIC_PORT`: the port a container publishes the Web server on, when it differs from `<port>` (for example `3082` for `-p 127.0.0.1:3082:3080`). It admits `127.0.0.1` and `localhost` on that port. A value that is not a port is ignored.
+- `DSH_SUPERAGENT_TRUSTED_HOSTS`: comma-separated hosts a reverse proxy presents for the panel, such as `panel.example.ts.net`, with an `http://` or `https://` `Origin`.
 
 API saves have the panel's permissions. They can change execution environment and setup account fields, unlike saves made through the main Session's tools.
 
@@ -193,6 +198,7 @@ Health entries are grouped by responsibility:
 A refusal has a status and `error`, its English text:
 
 - 400: an invalid value (`issues`, each with its `path`), a failed account check (`setup`), a fixed refusal (`code` and `values`), or a body that is not JSON or is too large.
+- 401 and 403: see above; 503 when the host offers no way to check the login.
 - 404: something that does not exist.
 - 409: a stale revision.
 - 500: anything else.

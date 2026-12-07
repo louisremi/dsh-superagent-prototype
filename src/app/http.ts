@@ -79,11 +79,20 @@ function json(res: ServerResponse, status: number, value: unknown): void {
 export function trustedHosts(value = process.env.DSH_SUPERAGENT_TRUSTED_HOSTS): string[] {
   return (value ?? '').split(',').map(host => host.trim().toLowerCase()).filter(Boolean)
 }
-export function sameOrigin(req: Pick<IncomingMessage, 'headers'>, port: number, trusted: readonly string[] = trustedHosts()): boolean {
+/**
+ * The host port a container publishes the Web server on, from `DSH_SUPERAGENT_PUBLIC_PORT` (e.g. 3082 for `-p 127.0.0.1:3082:3080`).
+ * The browser then sends `Host: 127.0.0.1:3082`, which differs from the server's own port. Anything but a valid port is ignored.
+ */
+export function publishedPort(value = process.env.DSH_SUPERAGENT_PUBLIC_PORT): number | undefined {
+  return value !== undefined && /^[1-9]\d{0,4}$/.test(value) && Number(value) <= 65535 ? Number(value) : undefined
+}
+export function sameOrigin(req: Pick<IncomingMessage, 'headers'>, port: number, trusted: readonly string[] = trustedHosts(),
+  published: number | undefined = publishedPort()): boolean {
   const host = req.headers.host
   if (req.headers['x-orchestrator-request'] !== '1' || host === undefined) return false
   const origin = req.headers.origin
-  if (host === `127.0.0.1:${port}` || host === `localhost:${port}`) return origin === undefined || origin === `http://${host}`
+  const loopback = published === undefined ? [port] : [port, published]
+  if (loopback.some(value => host === `127.0.0.1:${value}` || host === `localhost:${value}`)) return origin === undefined || origin === `http://${host}`
   if (!trusted.includes(host.toLowerCase())) return false
   return origin === undefined || origin.toLowerCase() === `https://${host.toLowerCase()}` || origin.toLowerCase() === `http://${host.toLowerCase()}`
 }
