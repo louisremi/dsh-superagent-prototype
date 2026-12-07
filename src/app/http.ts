@@ -241,10 +241,20 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
   if (ctx.webServer.host !== '127.0.0.1') throw new Error('Orchestrator management requires a loopback Web server')
   const table = routes(runtime)
   const disposers = [
-    ctx.webServer.register({ kind: 'prefix', path: '/orchestrator', handler: async (req, res) => {
+    ctx.webServer.register({ kind: 'prefix', path: '/orchestrator', handler: async (req, res, peer?: { principal: { kind: string } }) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       if (!url.pathname.startsWith('/orchestrator/api/')) { res.writeHead(404); res.end(); return }
       if (!sameOrigin(req, ctx.webServer.port)) { json(res, 403, { error: 'Same-origin management request required' }); return }
+      if (peer) {
+        // DSH 0.2.3+ admits the request and passes its signed-in Peer: only the owner manages the orchestrator.
+        if (peer.principal.kind !== 'owner') { json(res, 403, { error: 'DSH owner required' }); return }
+      } else {
+        // Hosts before 0.2.3 verify the login cookie through the connection service.
+        const connection = (ctx as Context & { connection?: { requestRejection(request: Pick<IncomingMessage, 'headers'>): 401 | 403 | undefined } }).connection
+        if (typeof connection?.requestRejection !== 'function') { json(res, 503, { error: 'DSH authentication unavailable' }); return }
+        const rejection = connection.requestRejection(req)
+        if (rejection !== undefined) { json(res, rejection, { error: 'DSH authentication required' }); return }
+      }
       try {
         await runtime.ready
         const route = match(table, req.method ?? 'GET', url.pathname.slice('/orchestrator/api/'.length).split('/'))
