@@ -1,0 +1,437 @@
+/**
+ * Fork: declarative first-start seeding for `orchestrator.sqlite` from environment variables and an optional JSON seed file.
+ * Reuses the plugin's own Store, SourceRegistry, Policy, Eval, Executor and Prompts schemas so seeded databases are
+ * byte-for-byte compatible with panel saves and fail closed on any invalid setting.
+ */
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { isAbsolute, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { z } from 'zod'
+import { PromptConfigSchema, Prompts, defaultPrompts, type PromptConfig } from './app/prompts.ts'
+import { Store } from './app/store.ts'
+import { seedForkRules } from './fork-rules.ts'
+import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, RoleModelSchema, RuleSchema, SettingsSchema,
+  type RoleModel, type Settings } from './policy.ts'
+import { feishuKind } from './sources/feishu.ts'
+import { githubKind } from './sources/github.ts'
+import { SourceRegistry } from './sources/registry.ts'
+
+/** Container default for the GitHub CLI path; the container holds only the agent's credentials so no wrapper is needed. */
+export const DEFAULT_GITHUB_CLI = '/usr/local/bin/gh'
+const DEFAULT_DISCLOSURE_LINE = 'This is by an automated agent, not a human.'
+const DEFAULT_DISCLOSURE_BLOCK_RE = /(?:^|\n+)Begin every message posted on GitHub, including comments, review replies and PR descriptions, with this line: This is by an automated agent, not a human\.\s+IM messages do not carry it: the bot account already identifies itself\.(?:\n+|$)/
+
+const SourceSeedSchema = z.object({
+  enabled: z.boolean().optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
+}).strict()
+
+const PromptOverrideSeedSchema = z.object({
+  text: z.string(),
+  base: z.string().optional(),
+}).strict()
+
+const PromptsSeedSchema = z.object({
+  commitAuthor: z.string().trim().min(1).optional(),
+  disclosureLine: z.union([z.string().trim().min(1), z.literal(false)]).optional(),
+  communication: z.string().optional(),
+  scope: z.string().optional(),
+  delivery: z.string().optional(),
+  skills: z.record(z.string(), z.string()).optional(),
+  overrides: z.record(z.string(), PromptOverrideSeedSchema).optional(),
+}).strict()
+
+export const SeedFileSchema = z.object({
+  paused: z.boolean().optional(),
+  workspace: z.object({
+    directory: z.string().trim().min(1).refine(dir => isAbsolute(dir), 'workspace.directory must be an absolute path').optional(),
+    autoClone: z.boolean().optional(),
+  }).strict().optional(),
+  sources: z.record(z.string().regex(/^[a-z][a-z0-9-]*$/), SourceSeedSchema).optional(),
+  policy: z.object({
+    rules: z.array(RuleSchema).optional(),
+    sources: z.record(z.string().regex(/^[a-z][a-z0-9-]*$/), z.record(z.string(), z.unknown())).optional(),
+  }).strict().optional(),
+  eval: z.object({
+    mode: z.enum(['off', 'observe', 'auto']).optional(),
+    timeoutSeconds: z.number().int().optional(),
+    model: RoleModelSchema.nullable().optional(),
+  }).strict().optional(),
+  executor: z.object({
+    model: RoleModelSchema.nullable().optional(),
+    maxWorkers: z.number().int().optional(),
+    directory: z.string().optional(),
+    prepare: z.string().optional(),
+    blockedCommands: z.array(z.string()).optional(),
+  }).strict().optional(),
+  prompts: PromptsSeedSchema.optional(),
+}).strict()
+export type SeedFile = z.infer<typeof SeedFileSchema>
+
+/** Declarative environment variables that customize a freshly seeded database. */
+export const SEED_ENV_KEYS = [
+  'DSH_SUPERAGENT_GITHUB_REPOSITORY',
+  'DSH_SUPERAGENT_GITHUB_CLI',
+  'DSH_SUPERAGENT_GITHUB_ENABLED',
+  'DSH_SUPERAGENT_GITHUB_ALLOWED',
+  'DSH_SUPERAGENT_GITHUB_BOTS',
+  'DSH_SUPERAGENT_GITHUB_OBSERVE_ISSUES',
+  'DSH_SUPERAGENT_GITHUB_OBSERVE_PULLS',
+  'DSH_SUPERAGENT_GITHUB_OBSERVE_COMMENTS',
+  'DSH_SUPERAGENT_GITHUB_OBSERVE_CI',
+  'DSH_SUPERAGENT_GITHUB_POLL_SECONDS',
+  'DSH_SUPERAGENT_PAUSED',
+  'DSH_SUPERAGENT_EVAL_MODE',
+  'DSH_SUPERAGENT_EVAL_MODEL',
+  'DSH_SUPERAGENT_EXECUTOR_MODEL',
+  'DSH_SUPERAGENT_MAX_WORKERS',
+  'DSH_SUPERAGENT_REPO_DIR',
+  'DSH_SUPERAGENT_AUTO_CLONE',
+  'DSH_SUPERAGENT_PREPARE_COMMAND',
+  'DSH_SUPERAGENT_BLOCKED_COMMANDS',
+  'DSH_SUPERAGENT_COMMIT_AUTHOR',
+  'DSH_SUPERAGENT_DISCLOSURE_LINE',
+] as const
+
+export interface SeedPlan {
+  readonly settings: Settings
+  readonly customRules: boolean
+  readonly prompts?: PromptConfig
+  readonly repository: string
+  readonly repoDir: string
+  readonly autoClone: boolean
+  readonly hasConfig: boolean
+}
+
+const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`
+
+/** Build the standard per-ticket worktree prepare command against a local repository clone. */
+export function defaultPrepareCommand(repoDir: string): string {
+  const dir = shellQuote(repoDir)
+  return [
+    `git -C ${dir} fetch --no-tags "https://github.com/$DSH_SUPERAGENT_GITHUB_REPOSITORY.git" "\${DSH_SUPERAGENT_GITHUB_PR_HEAD:-HEAD}:refs/dsh-superagent/$DSH_SUPERAGENT_TICKET" &&`,
+    `git -C ${dir} worktree add -b "agent/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" "refs/dsh-superagent/$DSH_SUPERAGENT_TICKET"`,
+  ].join('\n')
+}
+
+function readEnv(env: NodeJS.ProcessEnv, key: string): string | undefined {
+  const raw = env[key]
+  if (raw === undefined) return undefined
+  const trimmed = raw.trim()
+  return trimmed === '' ? undefined : trimmed
+}
+
+function parseBool(value: string | undefined, name: string): boolean | undefined {
+  if (value === undefined) return undefined
+  switch (value.toLowerCase()) {
+    case '1': case 'true': case 'yes': return true
+    case '0': case 'false': case 'no': return false
+    default: throw new Error(`${name} must be a boolean (true/false/1/0), got ${JSON.stringify(value)}`)
+  }
+}
+
+function parseIntEnv(value: string | undefined, name: string): number | undefined {
+  if (value === undefined) return undefined
+  if (!/^-?\d+$/.test(value)) throw new Error(`${name} must be an integer, got ${JSON.stringify(value)}`)
+  return Number(value)
+}
+
+function parseCsv(value: string | undefined): string[] | undefined {
+  if (value === undefined) return undefined
+  return value.split(',').map(item => item.trim()).filter(Boolean)
+}
+
+/** Parse a role model env value (`provider/model` or `provider/model:effort`, or `none`/`default` to inherit). */
+export function parseRoleModel(spec: string, name = 'model'): RoleModel | null {
+  const trimmed = spec.trim()
+  if (!trimmed || trimmed.toLowerCase() === 'none' || trimmed.toLowerCase() === 'default') return null
+  const slash = trimmed.indexOf('/')
+  if (slash <= 0 || slash === trimmed.length - 1) {
+    throw new Error(`${name} must be formatted as provider/model or provider/model:effort, got ${JSON.stringify(spec)}`)
+  }
+  const provider = trimmed.slice(0, slash).trim()
+  const rest = trimmed.slice(slash + 1).trim()
+  const colon = rest.lastIndexOf(':')
+  const model = (colon > 0 ? rest.slice(0, colon) : rest).trim()
+  const effort = colon > 0 ? rest.slice(colon + 1).trim() : ''
+  if (!provider || !model || (colon > 0 && !effort)) {
+    throw new Error(`${name} must be formatted as provider/model or provider/model:effort, got ${JSON.stringify(spec)}`)
+  }
+  return RoleModelSchema.parse({ provider, model, ...effort ? { reasoningEffort: effort } : {} })
+}
+
+/** Normalize shorthand string lists (e.g. `allowed: ["alice"]`) in a seed file into `{ id }` records. */
+function normalizeIdentityList(value: unknown): unknown {
+  if (!Array.isArray(value)) return value
+  return value.map(item => typeof item === 'string' ? { id: item.trim() } : item)
+}
+
+function applyPromptCustomizations(
+  seedPrompts: SeedFile['prompts'] | undefined,
+  envCommitAuthor: string | undefined,
+  envDisclosureLine: string | undefined,
+): PromptConfig | undefined {
+  const commitAuthor = envCommitAuthor ?? seedPrompts?.commitAuthor
+  const disclosureLine: string | false | undefined = envDisclosureLine !== undefined
+    ? (envDisclosureLine.toLowerCase() === 'none' || envDisclosureLine.toLowerCase() === 'false' ? false : envDisclosureLine)
+    : seedPrompts?.disclosureLine
+  const hasExplicitSections = seedPrompts !== undefined && (
+    seedPrompts.communication !== undefined
+    || seedPrompts.scope !== undefined
+    || seedPrompts.delivery !== undefined
+    || seedPrompts.skills !== undefined
+    || seedPrompts.overrides !== undefined
+  )
+  if (!hasExplicitSections && commitAuthor === undefined && disclosureLine === undefined) return undefined
+
+  const base = defaultPrompts()
+  let communication = seedPrompts?.communication ?? base.communication
+  const scope = seedPrompts?.scope ?? base.scope
+  let delivery = seedPrompts?.delivery ?? base.delivery
+
+  if (disclosureLine === false) {
+    communication = communication.replace(DEFAULT_DISCLOSURE_BLOCK_RE, (match) =>
+      match.startsWith('\n') && match.endsWith('\n') ? '\n\n' : '').trim()
+  } else if (disclosureLine !== undefined && disclosureLine !== DEFAULT_DISCLOSURE_LINE) {
+    if (communication.includes(DEFAULT_DISCLOSURE_LINE)) {
+      communication = communication.replace(DEFAULT_DISCLOSURE_LINE, disclosureLine)
+    } else {
+      communication = `${communication.trimEnd()}\n\nBegin every message posted on GitHub, including comments, review replies and PR descriptions, with this line: ${disclosureLine}`
+    }
+  }
+
+  if (commitAuthor !== undefined) {
+    delivery = `${delivery.trimEnd()}\n\nCommit as author: ${commitAuthor}.`
+  }
+
+  return PromptConfigSchema.parse({
+    communication,
+    scope,
+    delivery,
+    skills: seedPrompts?.skills ?? base.skills,
+    ...seedPrompts?.overrides ? { overrides: seedPrompts.overrides } : {},
+  })
+}
+
+/** Resolve and strictly validate the initial Superagent settings, workspace plan, and prompt customizations. */
+export function resolveSeedPlan(options: {
+  seedJson?: unknown
+  env?: NodeJS.ProcessEnv
+  workspaceHasGit?: boolean
+  workspaceRoot?: string
+}): SeedPlan {
+  const env = options.env ?? {}
+  const workspaceRoot = options.workspaceRoot ?? '/workspace'
+  const seed = options.seedJson === undefined ? undefined : SeedFileSchema.parse(options.seedJson)
+  const hasEnvConfig = SEED_ENV_KEYS.some(key => readEnv(env, key) !== undefined)
+  const hasConfig = seed !== undefined || hasEnvConfig
+
+  const registry = new SourceRegistry(() => SettingsSchema.parse({}))
+  registry.register(githubKind)
+  registry.register(feishuKind)
+
+  // --- GitHub Source ---
+  const seedGithub = seed?.sources?.github
+  const githubConfigRaw: Record<string, unknown> = {
+    cli: DEFAULT_GITHUB_CLI,
+    ...seedGithub?.config,
+  }
+  const envRepo = readEnv(env, 'DSH_SUPERAGENT_GITHUB_REPOSITORY')
+  if (envRepo !== undefined) githubConfigRaw.repository = envRepo
+  const envCli = readEnv(env, 'DSH_SUPERAGENT_GITHUB_CLI')
+  if (envCli !== undefined) githubConfigRaw.cli = envCli
+  const envObserveIssues = parseBool(readEnv(env, 'DSH_SUPERAGENT_GITHUB_OBSERVE_ISSUES'), 'DSH_SUPERAGENT_GITHUB_OBSERVE_ISSUES')
+  if (envObserveIssues !== undefined) githubConfigRaw.observeIssues = envObserveIssues
+  const envObservePulls = parseBool(readEnv(env, 'DSH_SUPERAGENT_GITHUB_OBSERVE_PULLS'), 'DSH_SUPERAGENT_GITHUB_OBSERVE_PULLS')
+  if (envObservePulls !== undefined) githubConfigRaw.observePulls = envObservePulls
+  const envObserveComments = parseBool(readEnv(env, 'DSH_SUPERAGENT_GITHUB_OBSERVE_COMMENTS'), 'DSH_SUPERAGENT_GITHUB_OBSERVE_COMMENTS')
+  if (envObserveComments !== undefined) githubConfigRaw.observeComments = envObserveComments
+  const envObserveCi = parseBool(readEnv(env, 'DSH_SUPERAGENT_GITHUB_OBSERVE_CI'), 'DSH_SUPERAGENT_GITHUB_OBSERVE_CI')
+  if (envObserveCi !== undefined) githubConfigRaw.observeCi = envObserveCi
+  const envPollSeconds = parseIntEnv(readEnv(env, 'DSH_SUPERAGENT_GITHUB_POLL_SECONDS'), 'DSH_SUPERAGENT_GITHUB_POLL_SECONDS')
+  if (envPollSeconds !== undefined) githubConfigRaw.pollSeconds = envPollSeconds
+
+  const validatedGithubConfig = githubKind.schema.parse(githubConfigRaw)
+  const repository = validatedGithubConfig.repository
+
+  // --- Workspace / Repo dir ---
+  const envRepoDir = readEnv(env, 'DSH_SUPERAGENT_REPO_DIR')
+  if (envRepoDir !== undefined && !isAbsolute(envRepoDir)) {
+    throw new Error(`DSH_SUPERAGENT_REPO_DIR must be an absolute path, got ${JSON.stringify(envRepoDir)}`)
+  }
+  const repoName = repository ? repository.split('/')[1]! : ''
+  const repoDir = envRepoDir
+    ?? seed?.workspace?.directory
+    ?? (repository ? (options.workspaceHasGit ? workspaceRoot : join(workspaceRoot, repoName)) : '')
+  const autoClone = parseBool(readEnv(env, 'DSH_SUPERAGENT_AUTO_CLONE'), 'DSH_SUPERAGENT_AUTO_CLONE')
+    ?? seed?.workspace?.autoClone
+    ?? true
+
+  // --- Policy ---
+  const policySourcesRaw: Record<string, Record<string, unknown>> = {}
+  for (const [id, part] of Object.entries(seed?.policy?.sources ?? {})) {
+    policySourcesRaw[id] = {
+      ...part,
+      ...part.allowed !== undefined ? { allowed: normalizeIdentityList(part.allowed) } : {},
+      ...part.bots !== undefined ? { bots: normalizeIdentityList(part.bots) } : {},
+    }
+  }
+  const envAllowed = parseCsv(readEnv(env, 'DSH_SUPERAGENT_GITHUB_ALLOWED'))
+  if (envAllowed !== undefined) {
+    policySourcesRaw.github = { ...policySourcesRaw.github, allowed: envAllowed.map(id => ({ id })) }
+  }
+  const envBots = parseCsv(readEnv(env, 'DSH_SUPERAGENT_GITHUB_BOTS'))
+  if (envBots !== undefined) {
+    policySourcesRaw.github = { ...policySourcesRaw.github, bots: envBots.map(id => ({ id })) }
+  }
+  const validatedPolicySources = registry.validatePolicy(policySourcesRaw)
+  const policy = PolicyConfigSchema.parse({
+    ...seed?.policy?.rules !== undefined ? { rules: seed.policy.rules } : {},
+    sources: validatedPolicySources,
+  })
+  const githubAllowedCount = policy.sources.github?.allowed.length ?? 0
+
+  // --- Readiness defaults: both repository + at least one allowed GitHub account -> enabled & unpaused ---
+  const readyForGithub = repository !== '' && githubAllowedCount > 0
+  const envGithubEnabled = parseBool(readEnv(env, 'DSH_SUPERAGENT_GITHUB_ENABLED'), 'DSH_SUPERAGENT_GITHUB_ENABLED')
+  const githubEnabled = envGithubEnabled ?? seedGithub?.enabled ?? readyForGithub
+
+  const envPaused = parseBool(readEnv(env, 'DSH_SUPERAGENT_PAUSED'), 'DSH_SUPERAGENT_PAUSED')
+  const paused = envPaused ?? seed?.paused ?? !readyForGithub
+
+  // --- Other Sources (Feishu + any additional sources declared in seed file) ---
+  const validatedSources: Settings['sources'] = {
+    github: registry.validate('github', { enabled: githubEnabled, config: validatedGithubConfig }),
+    feishu: registry.validate('feishu', {
+      enabled: seed?.sources?.feishu?.enabled ?? false,
+      config: seed?.sources?.feishu?.config ?? {},
+    }),
+  }
+  for (const [id, entry] of Object.entries(seed?.sources ?? {})) {
+    if (id === 'github' || id === 'feishu') continue
+    validatedSources[id] = { enabled: entry.enabled ?? false, config: entry.config ?? {} }
+  }
+
+  // --- Eval ---
+  const envEvalMode = readEnv(env, 'DSH_SUPERAGENT_EVAL_MODE')
+  const envEvalModel = readEnv(env, 'DSH_SUPERAGENT_EVAL_MODEL')
+  const evalConfig = EvalConfigSchema.parse({
+    mode: envEvalMode ?? seed?.eval?.mode ?? 'off',
+    ...seed?.eval?.timeoutSeconds !== undefined ? { timeoutSeconds: seed.eval.timeoutSeconds } : {},
+    ...envEvalModel !== undefined
+      ? { model: parseRoleModel(envEvalModel, 'DSH_SUPERAGENT_EVAL_MODEL') }
+      : seed?.eval?.model !== undefined ? { model: seed.eval.model } : {},
+  })
+
+  // --- Executor ---
+  const envExecModel = readEnv(env, 'DSH_SUPERAGENT_EXECUTOR_MODEL')
+  const envMaxWorkers = parseIntEnv(readEnv(env, 'DSH_SUPERAGENT_MAX_WORKERS'), 'DSH_SUPERAGENT_MAX_WORKERS')
+  const envPrepare = env.DSH_SUPERAGENT_PREPARE_COMMAND
+  const envBlocked = readEnv(env, 'DSH_SUPERAGENT_BLOCKED_COMMANDS')
+  const prepare = envPrepare !== undefined && envPrepare.trim() !== ''
+    ? envPrepare
+    : seed?.executor?.prepare !== undefined
+      ? seed.executor.prepare
+      : (repository && repoDir ? defaultPrepareCommand(repoDir) : '')
+  const blockedCommands = envBlocked !== undefined
+    ? envBlocked.split(/[\s,]+/).filter(Boolean)
+    : seed?.executor?.blockedCommands
+  const executor = ExecutorConfigSchema.parse({
+    ...envExecModel !== undefined
+      ? { model: parseRoleModel(envExecModel, 'DSH_SUPERAGENT_EXECUTOR_MODEL') }
+      : seed?.executor?.model !== undefined ? { model: seed.executor.model } : {},
+    ...envMaxWorkers !== undefined
+      ? { maxWorkers: envMaxWorkers }
+      : seed?.executor?.maxWorkers !== undefined ? { maxWorkers: seed.executor.maxWorkers } : {},
+    ...seed?.executor?.directory !== undefined ? { directory: seed.executor.directory } : {},
+    prepare,
+    ...blockedCommands !== undefined ? { blockedCommands } : {},
+  })
+
+  const settings = SettingsSchema.parse({ paused, sources: validatedSources, policy, eval: evalConfig, executor })
+
+  // --- Prompts ---
+  const prompts = applyPromptCustomizations(
+    seed?.prompts,
+    readEnv(env, 'DSH_SUPERAGENT_COMMIT_AUTHOR'),
+    readEnv(env, 'DSH_SUPERAGENT_DISCLOSURE_LINE'),
+  )
+
+  return {
+    settings,
+    customRules: seed?.policy?.rules !== undefined,
+    ...prompts ? { prompts } : {},
+    repository,
+    repoDir,
+    autoClone,
+    hasConfig,
+  }
+}
+
+/** Write a freshly seeded `orchestrator.sqlite` database from `plan` and close it cleanly. */
+export function writeSeedDatabase(dbPath: string, plan: SeedPlan): void {
+  const store = new Store(dbPath)
+  try {
+    // Offer fork rules (e.g. `pr-review`) first so its KV marker is recorded; if the seed file supplied
+    // explicit `policy.rules`, saving `plan.settings` below replaces them and `apply()` will not re-add them.
+    seedForkRules(store)
+    const rules = plan.customRules ? plan.settings.policy.rules : store.settings().policy.rules
+    const settings: Settings = {
+      ...plan.settings,
+      policy: { ...plan.settings.policy, rules },
+    }
+    store.saveSettings(settings)
+    if (plan.prompts) {
+      const prompts = new Prompts(store, () => 100000, () => undefined, () => false)
+      prompts.save(plan.prompts, 0, 'panel')
+    }
+  } finally {
+    store.close()
+  }
+}
+
+function runCli(argv: string[]): void {
+  let mode: 'resolve' | 'write' | undefined
+  let dbPath = ''
+  let seedJsonPath: string | undefined
+  let workspaceHasGit: boolean | undefined
+  let workspaceRoot = '/workspace'
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!
+    if (arg === '--resolve') mode = 'resolve'
+    else if (arg === '--write') { mode = 'write'; dbPath = argv[++i] ?? '' }
+    else if (arg === '--seed-json') seedJsonPath = argv[++i] ?? ''
+    else if (arg === '--workspace-has-git') workspaceHasGit = true
+    else if (arg === '--workspace-root') workspaceRoot = argv[++i] ?? ''
+    else throw new Error(`Unknown option: ${arg}`)
+  }
+  if (!mode) throw new Error('Usage: seed.js --resolve | --write <db-path> [--seed-json <file>] [--workspace-root <dir>]')
+  if (mode === 'write' && !dbPath) throw new Error('--write requires a database path')
+  if (seedJsonPath === '') throw new Error('--seed-json requires a file path')
+
+  const seedJson = seedJsonPath === undefined ? undefined : JSON.parse(readFileSync(seedJsonPath, 'utf8')) as unknown
+  const detectedWorkspaceGit = workspaceHasGit ?? existsSync(join(workspaceRoot, '.git'))
+  const plan = resolveSeedPlan({ seedJson, env: process.env, workspaceHasGit: detectedWorkspaceGit, workspaceRoot })
+
+  if (mode === 'resolve') {
+    process.stdout.write(JSON.stringify({
+      repository: plan.repository,
+      repoDir: plan.repoDir,
+      autoClone: plan.autoClone,
+      hasConfig: plan.hasConfig,
+    }) + '\n')
+    return
+  }
+
+  writeSeedDatabase(dbPath, plan)
+  if (existsSync(`${dbPath}-wal`)) throw new Error(`Seeded database left a WAL file behind: ${dbPath}-wal`)
+}
+
+const isMain = (): boolean => {
+  const invoked = process.argv[1]
+  if (!invoked) return false
+  const canonical = (path: string): string => { try { return realpathSync(path) } catch { return resolve(path) } }
+  return canonical(invoked) === canonical(fileURLToPath(import.meta.url))
+}
+if (isMain()) runCli(process.argv.slice(2))
