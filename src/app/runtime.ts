@@ -1,4 +1,5 @@
 /** Application composition root and lifecycle manager for dsh-superagent. */
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
@@ -10,8 +11,8 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-skill'
 import type {} from '@deepseek-ai/dsh-subprocess'
-import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, statSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 import { lockSync } from 'proper-lockfile'
 import { Engine, key, reasonText, type EngineForSettings, type ReceiveResult, type Ticket, type Trigger } from '../core/index.ts'
 import { allowedSender, settingsPolicy } from '../policy.ts'
@@ -23,7 +24,7 @@ import type { SetupProblem } from '../setup.ts'
 import { DshExecutor, sourceTrigger, triggerMessage, workerSessionId } from '../executor/dsh.ts'
 import { ticketCard } from './cards.ts'
 import { MasterAssessor } from './assessment.ts'
-import { KV } from '../kv.ts'
+import { KV, record } from '../kv.ts'
 import { Store } from './store.ts'
 import { evalsHealth } from './views/overview.ts'
 import { TextCache } from './cache.ts'
@@ -50,6 +51,8 @@ import { executorTools, type ExecutorToolsHost } from './tools/executor.ts'
 // Source plugins interact with dsh-superagent exclusively through the `SourceHost` service interface.
 declare module '@deepseek-ai/cordis' { interface Context { orchestrator: SourceHost } }
 const now = (): string => new Date().toISOString()
+/** Fork: marks that `DSH_SUPERAGENT_DEFAULT_WORKSPACE` was already registered once, so deleting it in the UI sticks. */
+const DEFAULT_WORKSPACE_SEEDED = record<true>('fork-default-workspace-seeded')
 
 /**
  * Composition root of dsh-superagent that connects `Store`, `Setup`, `Engine`, `SourceRegistry`, `Effects`, `Outbox`, `Passes`, `Sessions`, `Settings`, `Prompts`, `DshExecutor`, and `MasterAssessor`.
@@ -203,6 +206,7 @@ export class Runtime extends Service implements SourceHost {
   private async initialize(): Promise<void> {
     // Register management HTTP routes before setup completes so operators can fix setup problems in the UI.
     this.disposers.push(registerHttp(this.ctx, this.httpHost()))
+    await this.ensureDefaultWorkspace()
     if (!await this.setup.run(this.store.settings())) {
       this.runtimeHealth.set({ ...health('paused', 'setupPending'), at: now() })
       return
@@ -218,6 +222,23 @@ export class Runtime extends Service implements SourceHost {
     this.effects.start()
     this.runtimeHealth.set({ state: 'ready', detail: 'Orchestrator is ready', at: now() })
   }
+  /** Fork: register `DSH_SUPERAGENT_DEFAULT_WORKSPACE` in DSH's workspace registry once so fresh containers open with a ready workspace. */
+  private async ensureDefaultWorkspace(): Promise<void> {
+    const dir = process.env.DSH_SUPERAGENT_DEFAULT_WORKSPACE?.trim()
+    if (!dir || dir === '0' || dir.toLowerCase() === 'none') return
+    if (this.store.get(DEFAULT_WORKSPACE_SEEDED)) return
+    if (!isAbsolute(dir)) {
+      this.ctx.logger.warn('dsh-superagent ignored non-absolute DSH_SUPERAGENT_DEFAULT_WORKSPACE: %s', dir)
+      return
+    }
+    try {
+      if (!statSync(dir).isDirectory()) return
+      await this.ctx.workspaceRegistry.create(dir)
+      this.store.set(DEFAULT_WORKSPACE_SEEDED, true)
+    } catch (error) {
+      this.ctx.logger.warn('dsh-superagent could not register default workspace %s: %s', dir, String(error))
+    }
+  }
   private httpHost(): HttpHost {
     const runtime = this
     const { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks, setup, passes } = this
@@ -225,7 +246,13 @@ export class Runtime extends Service implements SourceHost {
       get deployment() { return setup.deployment },
       get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem },
       configured: () => setup.configured(), links: () => runtime.links(), ticketEnvironment: ticket => runtime.ticketEnvironment(ticket),
-      checkSetup: () => { setup.check() }, requestPass: () => { passes.request() }, models: () => this.ctx.sessionController.modelCatalog() }
+      checkSetup: () => { setup.check() }, requestPass: () => { passes.request() },
+      // DSH 0.2.3+ moved the model catalog from `sessionController.modelCatalog()` to `modelController.catalog()`.
+      models: () => {
+        const controller = this.ctx.get('modelController' as never) as { catalog?: () => Promise<ModelCatalog> } | undefined
+        if (typeof controller?.catalog === 'function') return controller.catalog()
+        return this.ctx.sessionController.modelCatalog()
+      } }
   }
   /** Idempotent stop; concurrent or repeated calls share the same shutdown promise. */
   stop(): Promise<void> { return this.stopping ??= this.shutdown() }

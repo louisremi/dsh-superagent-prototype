@@ -1,6 +1,6 @@
 import { Context } from '@deepseek-ai/cordis'
 import { bindScopeParent } from '@deepseek-ai/dsh-scope'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
@@ -1793,4 +1793,42 @@ it('keeps the Policy the main Session judges by in its prompt, after admission a
   await runtime.settings.save('policy', { ...saved.policy, rules: rules.map(rule => ({ ...rule, enabled: false })) }, runtime.store.blockRevision('policy'), 'panel')
   expect(policy()).toContain('No rule is enabled: a proactive candidate can only be ignored.')
   expect(policy()).toContain('The accept mode and the rules decide proactive candidates only')
+})
+
+it('serves GET models from modelController.catalog() on DSH 0.2.3+ and falls back to sessionController.modelCatalog()', async () => {
+  const fromModelController = { default: { provider: 'deepseek-official', model: 'deepseek-flash' }, groups: [{ id: 'deepseek-official', name: 'DeepSeek', models: [] }], failures: [] }
+  services.modelController = { catalog: vi.fn(async () => fromModelController) }
+  const next = await restart()
+  await next.ready
+  expect(await api('GET', 'models')).toEqual({ status: 200, body: fromModelController })
+
+  delete services.modelController
+  const fromSessionController = { default: { provider: 'legacy', model: 'm1' }, groups: [], failures: [] }
+  ;(controller as Record<string, unknown>).modelCatalog = vi.fn(async () => fromSessionController)
+  const legacy = await restart()
+  await legacy.ready
+  expect(await api('GET', 'models')).toEqual({ status: 200, body: fromSessionController })
+  delete (controller as Record<string, unknown>).modelCatalog
+})
+
+it('registers DSH_SUPERAGENT_DEFAULT_WORKSPACE in workspaceRegistry once and skips on later restarts', async () => {
+  const repoDir = join(directory, 'repo-workspace')
+  mkdirSync(repoDir)
+  const create = vi.fn(async (cwd: string) => ({ id: cwd }))
+  services.workspaceRegistry = { create }
+  const previous = process.env.DSH_SUPERAGENT_DEFAULT_WORKSPACE
+  process.env.DSH_SUPERAGENT_DEFAULT_WORKSPACE = repoDir
+  try {
+    const first = await restart()
+    await first.ready
+    expect(create).toHaveBeenCalledWith(repoDir)
+
+    create.mockClear()
+    const second = await restart()
+    await second.ready
+    expect(create).not.toHaveBeenCalledWith(repoDir)
+  } finally {
+    if (previous === undefined) delete process.env.DSH_SUPERAGENT_DEFAULT_WORKSPACE
+    else process.env.DSH_SUPERAGENT_DEFAULT_WORKSPACE = previous
+  }
 })
