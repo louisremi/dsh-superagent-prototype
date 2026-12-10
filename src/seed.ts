@@ -194,8 +194,7 @@ function applyPromptCustomizations(
       match.startsWith('\n') && match.endsWith('\n') ? '\n\n' : '').trim()
   } else if (disclosureLine !== undefined && disclosureLine !== DEFAULT_DISCLOSURE_LINE) {
     if (communication.includes(DEFAULT_DISCLOSURE_LINE)) {
-      // A function, so `$&`, `$$` and the like in the line stay literal.
-      communication = communication.replace(DEFAULT_DISCLOSURE_LINE, () => disclosureLine)
+      communication = communication.replace(DEFAULT_DISCLOSURE_LINE, disclosureLine)
     } else {
       communication = `${communication.trimEnd()}\n\nBegin every message posted on GitHub, including comments, review replies and PR descriptions, with this line: ${disclosureLine}`
     }
@@ -261,12 +260,9 @@ export function resolveSeedPlan(options: {
     throw new Error(`DSH_SUPERAGENT_REPO_DIR must be an absolute path, got ${JSON.stringify(envRepoDir)}`)
   }
   const repoName = repository ? repository.split('/')[1]! : ''
-  const explicitRepoDir = envRepoDir ?? seed?.workspace?.directory
-  // Lexically normalized (`/workspace/r/` -> `/workspace/r`, no symlinks
-  // followed), so the prepare command and the default workspace name one path.
-  const repoDir = explicitRepoDir !== undefined
-    ? resolve(explicitRepoDir)
-    : (repository ? (options.workspaceHasGit ? workspaceRoot : join(workspaceRoot, repoName)) : '')
+  const repoDir = envRepoDir
+    ?? seed?.workspace?.directory
+    ?? (repository ? (options.workspaceHasGit ? workspaceRoot : join(workspaceRoot, repoName)) : '')
   const autoClone = parseBool(readEnv(env, 'DSH_SUPERAGENT_AUTO_CLONE'), 'DSH_SUPERAGENT_AUTO_CLONE')
     ?? seed?.workspace?.autoClone
     ?? true
