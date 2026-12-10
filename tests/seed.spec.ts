@@ -100,6 +100,31 @@ describe('resolveSeedPlan', () => {
     expect(forced.settings.sources.github?.enabled).toBe(false)
   })
 
+  it('normalizes an explicit repository directory from env or the seed file', () => {
+    const fromEnv = resolveSeedPlan({
+      env: {
+        DSH_SUPERAGENT_GITHUB_REPOSITORY: 'acme/widgets',
+        DSH_SUPERAGENT_GITHUB_ALLOWED: 'alice',
+        DSH_SUPERAGENT_REPO_DIR: '/workspace//widgets/./',
+      },
+    })
+    expect(fromEnv.repoDir).toBe('/workspace/widgets')
+    expect(fromEnv.settings.executor.prepare).toBe(defaultPrepareCommand('/workspace/widgets'))
+    const fromSeed = resolveSeedPlan({
+      seedJson: { workspace: { directory: '/srv/repos/widgets/' }, sources: { github: { config: { repository: 'acme/widgets' } } } },
+    })
+    expect(fromSeed.repoDir).toBe('/srv/repos/widgets')
+  })
+
+  it('keeps replacement patterns in a custom disclosure line literal', () => {
+    const line = 'Automated by $& agent, costs $$1 and $` nothing.'
+    const plan = resolveSeedPlan({
+      env: { DSH_SUPERAGENT_GITHUB_REPOSITORY: 'acme/widgets', DSH_SUPERAGENT_DISCLOSURE_LINE: line },
+    })
+    expect(plan.prompts?.communication).toContain(line)
+    expect(plan.prompts?.communication).not.toContain('This is by an automated agent, not a human.')
+  })
+
   it('uses /workspace directly when /workspace already contains .git', () => {
     const plan = resolveSeedPlan({
       env: { DSH_SUPERAGENT_GITHUB_REPOSITORY: 'acme/widgets', DSH_SUPERAGENT_GITHUB_ALLOWED: 'alice' },
