@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { PromptConfigSchema, Prompts, defaultPrompts, type PromptConfig } from './app/prompts.ts'
 import { Store } from './app/store.ts'
-import { seedForkRules } from './fork-rules.ts'
+import { FORK_RULES, FORK_RULE_GITHUB_CONFIG, seedForkRules } from './fork-rules.ts'
 import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, RoleModelSchema, RuleSchema, SettingsSchema,
   type RoleModel, type Settings } from './policy.ts'
 import { feishuKind } from './sources/feishu.ts'
@@ -251,6 +251,16 @@ export function resolveSeedPlan(options: {
   if (envObserveCi !== undefined) githubConfigRaw.observeCi = envObserveCi
   const envPollSeconds = parseIntEnv(readEnv(env, 'DSH_SUPERAGENT_GITHUB_POLL_SECONDS'), 'DSH_SUPERAGENT_GITHUB_POLL_SECONDS')
   if (envPollSeconds !== undefined) githubConfigRaw.pollSeconds = envPollSeconds
+
+  // A fresh database that keeps the fork's Policy rules (`writeSeedDatabase` offers them through `seedForkRules`)
+  // also seeds the GitHub switches those rules need. An explicit seed-file or env setting keeps its value.
+  if (seed?.policy?.rules === undefined) {
+    for (const id of FORK_RULES.map(rule => rule.id)) {
+      for (const [field, value] of Object.entries(FORK_RULE_GITHUB_CONFIG[id] ?? {})) {
+        if (value !== undefined && githubConfigRaw[field] === undefined) githubConfigRaw[field] = value
+      }
+    }
+  }
 
   const validatedGithubConfig = githubKind.schema.parse(githubConfigRaw)
   const repository = validatedGithubConfig.repository
