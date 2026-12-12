@@ -1,0 +1,34 @@
+# Changelog
+
+All notable changes in this fork (`augmented` branch, diverged from upstream `main`) are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Releases use the `v<upstream>-augmented.<n>` tag convention so fork releases stay distinct from upstream `main` while leaving `package.json` at upstream's version.
+
+## [Unreleased]
+
+## [v0.1.0-augmented.1] - 2026-12-12
+
+Initial tagged release of the `augmented` fork, summarizing all changes since upstream `main` (`8c32a9d`).
+
+### Added
+
+- **Declarative first-start seeding (`src/seed.ts`, `./seed` export & CLI):** Seed `orchestrator.sqlite` on first start from `DSH_SUPERAGENT_*` environment variables and an optional JSON seed file, reusing the plugin's own Zod schemas (`Store`, `SourceRegistry`, `Policy`, `Eval`, `Executor`, `Prompts`) so seeded databases match panel saves and fail closed on invalid configuration ([`fa40465`](https://github.com/louisremi/dsh-superagent-prototype/commit/fa40465)).
+- **OpenCodeReview PR-review policy rule (`src/fork-rules.ts`):** Seed a `pr-review` rule once on plugin startup so new pull requests receive a GitHub `COMMENT` review built from `ocr delegate` file selection and rules, while preserving later edits or deletions made in the panel ([#1](https://github.com/louisremi/dsh-superagent-prototype/pull/1), [`8893d56`](https://github.com/louisremi/dsh-superagent-prototype/commit/8893d56)).
+- **Automatic issue closing in agent PRs:** Append `Closes #<issue>` to an agent pull request's description when its ticket originated from a GitHub Issue, leaving descriptions untouched if they already close the issue or mark the PR as partial (`Refs #n` / `Part of #n`) ([`2c2dcff`](https://github.com/louisremi/dsh-superagent-prototype/commit/2c2dcff)).
+- **Container-published loopback port support (`DSH_SUPERAGENT_PUBLIC_PORT`):** Accept panel API requests whose `Host` header uses a container-published loopback port, combined with `DSH_SUPERAGENT_TRUSTED_HOSTS` in `sameOrigin()` and documented in [docs/006-deployment.md](docs/006-deployment.md) ([`b2526e9`](https://github.com/louisremi/dsh-superagent-prototype/commit/b2526e9)).
+
+### Fixed
+
+- **Management API owner authentication:** Require the DSH `owner` principal (on DSH 0.2.3+) or verify the login cookie through the connection service on older hosts instead of relying solely on same-origin headers, returning `503` when neither check is available ([`256374b`](https://github.com/louisremi/dsh-superagent-prototype/commit/256374b)).
+- **Trusted proxy hosts (`DSH_SUPERAGENT_TRUSTED_HOSTS`):** Accept panel API requests arriving through configured reverse-proxy hostnames ([`a4a1f5d`](https://github.com/louisremi/dsh-superagent-prototype/commit/a4a1f5d)).
+- **DSH 0.2.3 runtime compatibility:** Support DSH 0.2.3's `modelController.catalog()` API and register the default workspace at runtime ([`bb6175a`](https://github.com/louisremi/dsh-superagent-prototype/commit/bb6175a)).
+- **Seeding edge cases:** Lexically normalize explicit repository directories (`DSH_SUPERAGENT_REPO_DIR` / `workspace.directory`) with `path.resolve`, and apply custom `DSH_SUPERAGENT_DISCLOSURE_LINE` values through a replacer function so `$&`, `$$`, and other replacement patterns stay literal ([#3](https://github.com/louisremi/dsh-superagent-prototype/pull/3), [`a81c6e3`](https://github.com/louisremi/dsh-superagent-prototype/commit/a81c6e3)).
+- **Feishu consumer test race:** Assert that the malformed-line error report was emitted rather than racing `stdout` events against `stderr` readiness ([`95a1246`](https://github.com/louisremi/dsh-superagent-prototype/commit/95a1246)).
+
+### Build & Compatibility
+
+- **DSH 0.2.2 and 0.2.3 prerelease support:** Widen `engines.dsh` in `package.json` to `^0.2.1-alpha.2 || ^0.2.2-alpha.2 || ^0.2.3-alpha.1` so the plugin loads without version exemptions on newer DSH prereleases ([`7cad13d`](https://github.com/louisremi/dsh-superagent-prototype/commit/7cad13d)).
+- **Corepack pnpm verification:** Pin `packageManager` in `package.json` to `pnpm@11.7.0` with its `+sha512` integrity hash so Corepack verifies downloads during container builds ([`c4bad78`](https://github.com/louisremi/dsh-superagent-prototype/commit/c4bad78)).
+
+[Unreleased]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.1...augmented
+[v0.1.0-augmented.1]: https://github.com/louisremi/dsh-superagent-prototype/compare/main...v0.1.0-augmented.1
