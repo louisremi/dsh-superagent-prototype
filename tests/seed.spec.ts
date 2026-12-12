@@ -231,6 +231,29 @@ describe('writeSeedDatabase and CLI', () => {
     }
   })
 
+  it('preserves explicit DSH_SUPERAGENT_GITHUB_OBSERVE_PULLS=false after writeSeedDatabase and seedForkRules', () => {
+    const dir = tempDir()
+    const db = join(dir, 'orchestrator.sqlite')
+    const plan = resolveSeedPlan({
+      env: {
+        DSH_SUPERAGENT_GITHUB_REPOSITORY: 'acme/widgets',
+        DSH_SUPERAGENT_GITHUB_ALLOWED: 'alice',
+        DSH_SUPERAGENT_GITHUB_OBSERVE_PULLS: 'false',
+      },
+    })
+    writeSeedDatabase(db, plan)
+
+    const store = new Store(db)
+    try {
+      expect(store.settings().policy.rules.some(rule => rule.id === 'pr-review')).toBe(true)
+      expect(store.settings().sources.github?.config.observePulls).toBe(false)
+      expect(seedForkRules(store)).toEqual([])
+      expect(store.settings().sources.github?.config.observePulls).toBe(false)
+    } finally {
+      store.close()
+    }
+  })
+
   it('preserves explicit custom policy.rules from a seed file without seedForkRules re-adding omitted rules', () => {
     const dir = tempDir()
     const db = join(dir, 'orchestrator.sqlite')

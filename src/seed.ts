@@ -257,7 +257,7 @@ export function resolveSeedPlan(options: {
   if (seed?.policy?.rules === undefined) {
     for (const id of FORK_RULES.map(rule => rule.id)) {
       for (const [field, value] of Object.entries(FORK_RULE_GITHUB_CONFIG[id] ?? {})) {
-        if (!Object.hasOwn(githubConfigRaw, field)) githubConfigRaw[field] = value
+        if (value !== undefined && githubConfigRaw[field] === undefined) githubConfigRaw[field] = value
       }
     }
   }

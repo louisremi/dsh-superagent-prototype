@@ -6,6 +6,7 @@
 import { policyVersion, type Rule, type Settings } from './policy.ts'
 import { KV, family } from './kv.ts'
 import type { Store } from './app/store.ts'
+import type { GithubConfig } from './sources/github.ts'
 
 /** Marks a fork rule as already offered to this database, by rule id. */
 const SEEDED = family<true>('fork-rule-seeded:')
@@ -40,10 +41,11 @@ export const FORK_RULES: readonly Rule[] = [PR_REVIEW_RULE]
 /**
  * GitHub Source switches that a fork rule needs to see what it governs, seeded together with the rule. A newly opened PR
  * reaches the Source only through the repository-wide `issues` stream, which `observePulls` turns on
- * (`src/sources/github.ts`), so `pr-review` without it only sees PRs that mention the agent (issue #307). This changes
- * the Source's config only: whether the Source runs is still the operator's setting.
+ * (`src/sources/github.ts`), so `pr-review` without it only sees PRs that mention the agent
+ * (louisremi/deepseek-harness-docker-augmented#307). This changes the Source's config only: whether the Source runs is
+ * still the operator's setting.
  */
-export const FORK_RULE_GITHUB_CONFIG: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+export const FORK_RULE_GITHUB_CONFIG: Readonly<Record<string, Readonly<Partial<GithubConfig>>>> = {
   [PR_REVIEW_RULE.id]: { observePulls: true },
 }
 
@@ -76,7 +78,7 @@ export function seedForkRules(store: Store, rules: readonly Rule[] = FORK_RULES)
         added.map(rule => rule.id),
       )
       store.saveSettings(next, { source: 'internal', block: 'policy', policyVersion: policyVersion(next), policyChanged: true, notified: [] })
-      if (JSON.stringify(next.sources.github) !== JSON.stringify(settings.sources.github)) {
+      if (next.sources.github !== settings.sources.github) {
         store.set(KV.settings.block('source:github'), store.blockRevision('source:github') + 1)
       }
     }
