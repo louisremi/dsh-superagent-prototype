@@ -37,7 +37,31 @@ it('does not bring back a rule the operator deleted or replace one they edited',
 
   const other = fresh()
   const edited = { ...PR_REVIEW_RULE, enabled: false, instruction: 'Mine.' }
-  other.saveSettings(SettingsSchema.parse({ policy: { rules: [edited] } }))
+  other.saveSettings(SettingsSchema.parse({ policy: { rules: [edited] }, sources: { github: { enabled: false, config: { repository: 'acme/widgets' } } } }))
+  const otherSourceRevision = other.blockRevision('source:github')
   expect(seedForkRules(other)).toEqual([])
   expect(other.settings().policy.rules).toEqual([edited])
+  // The operator's own rule and switch stay as saved.
+  expect(other.settings().sources.github?.config.observePulls).toBeUndefined()
+  expect(other.blockRevision('source:github')).toBe(otherSourceRevision)
+})
+
+it('seeds the GitHub switch the PR review rule needs, and advances its block revision, without enabling the Source', () => {
+  const store = fresh()
+  store.saveSettings(SettingsSchema.parse({ sources: { github: { enabled: false, config: { repository: 'acme/widgets' } } } }))
+  const sourceRevision = store.blockRevision('source:github')
+
+  expect(seedForkRules(store)).toEqual(['pr-review'])
+  expect(store.settings().policy.rules).toContainEqual(PR_REVIEW_RULE)
+  expect(store.settings().sources.github).toMatchObject({ enabled: false, config: { repository: 'acme/widgets', observePulls: true } })
+  expect(store.blockRevision('source:github')).toBe(sourceRevision + 1)
+
+  expect(seedForkRules(store)).toEqual([])
+  expect(store.blockRevision('source:github')).toBe(sourceRevision + 1)
+})
+
+it('does not materialize an unconfigured GitHub Source to seed its switch', () => {
+  const store = fresh()
+  expect(seedForkRules(store)).toEqual(['pr-review'])
+  expect(store.settings().sources.github).toBeUndefined()
 })

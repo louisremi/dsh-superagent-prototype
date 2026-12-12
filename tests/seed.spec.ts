@@ -41,7 +41,7 @@ describe('resolveSeedPlan', () => {
     expect(plan.repoDir).toBe('')
     expect(plan.settings.paused).toBe(true)
     expect(plan.settings.eval.mode).toBe('off')
-    expect(plan.settings.sources.github).toMatchObject({ enabled: false, config: { repository: '', cli: DEFAULT_GITHUB_CLI } })
+    expect(plan.settings.sources.github).toMatchObject({ enabled: false, config: { repository: '', cli: DEFAULT_GITHUB_CLI, observePulls: true } })
     expect(plan.settings.sources.feishu).toMatchObject({ enabled: false })
     expect(plan.settings.executor.prepare).toBe('')
     expect(plan.prompts).toBeUndefined()
@@ -175,6 +175,25 @@ describe('resolveSeedPlan', () => {
     expect(plan.prompts?.communication).not.toContain('This is by an automated agent, not a human.')
   })
 
+  it('seeds observePulls with the fork pr-review rule unless the configuration sets it', () => {
+    // The fork rule sees a newly opened PR only when the Source observes pulls.
+    expect(resolveSeedPlan({ env: {} }).settings.sources.github?.config.observePulls).toBe(true)
+    expect(resolveSeedPlan({
+      env: { DSH_SUPERAGENT_GITHUB_REPOSITORY: 'acme/widgets', DSH_SUPERAGENT_GITHUB_ALLOWED: 'alice' },
+    }).settings.sources.github?.config.observePulls).toBe(true)
+
+    // An explicit switch, from the env or the seed file, wins.
+    expect(resolveSeedPlan({ env: { DSH_SUPERAGENT_GITHUB_OBSERVE_PULLS: 'false' } }).settings.sources.github?.config.observePulls).toBe(false)
+    expect(resolveSeedPlan({
+      seedJson: { sources: { github: { config: { observePulls: false } } } },
+    }).settings.sources.github?.config.observePulls).toBe(false)
+
+    // A seed file that supplies its own rules replaces the fork rules and gets no switch it did not ask for.
+    expect(resolveSeedPlan({
+      seedJson: { policy: { rules: [{ id: 'custom-only', name: 'Custom', enabled: true, instruction: 'Only custom rule.' }] } },
+    }).settings.sources.github?.config.observePulls).toBe(false)
+  })
+
   it('fails closed on invalid repository, unknown seed keys, or invalid boolean', () => {
     expect(() => resolveSeedPlan({ env: { DSH_SUPERAGENT_GITHUB_REPOSITORY: 'not-a-repo' } })).toThrow()
     expect(() => resolveSeedPlan({ env: { DSH_SUPERAGENT_PAUSED: 'maybe' } })).toThrow(/boolean/)
@@ -201,6 +220,7 @@ describe('writeSeedDatabase and CLI', () => {
     try {
       expect(store.settings().paused).toBe(false)
       expect(store.settings().policy.rules.some(rule => rule.id === 'pr-review')).toBe(true)
+      expect(store.settings().sources.github?.config.observePulls).toBe(true)
       expect(seedForkRules(store)).toEqual([])
       const prompts = new Prompts(store, () => 100000, () => undefined, () => false)
       expect(prompts.current().revision).toBe(1)
@@ -226,6 +246,7 @@ describe('writeSeedDatabase and CLI', () => {
     const store = new Store(db)
     try {
       expect(store.settings().policy.rules.map(r => r.id)).toEqual(['custom-only'])
+      expect(store.settings().sources.github?.config.observePulls).toBe(false)
       expect(seedForkRules(store)).toEqual([])
       expect(store.settings().policy.rules.map(r => r.id)).toEqual(['custom-only'])
     } finally {
