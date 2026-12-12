@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [v0.1.0-augmented.2] - 2026-12-12
+
+### Fixed
+
+- **Seed `observePulls` alongside the `pr-review` rule:** Automatically enable `observePulls: true` on the GitHub Source whenever the fork's `pr-review` rule is seeded (in both declarative first-start seeding and runtime seeding of existing deployments) and advance the `source:github` block revision so stale panel saves cannot overwrite it. Explicit `observePulls` values from seed files, `DSH_SUPERAGENT_GITHUB_OBSERVE_PULLS`, or later panel edits are preserved, and seed files that override `policy.rules` are left untouched. Also typed `FORK_RULE_GITHUB_CONFIG` as `Partial<GithubConfig>` and expanded test coverage ([#4](https://github.com/louisremi/dsh-superagent-prototype/pull/4), [`0c9bde4`](https://github.com/louisremi/dsh-superagent-prototype/commit/0c9bde4), [`a42b918`](https://github.com/louisremi/dsh-superagent-prototype/commit/a42b918)).
+
+### Build & Compatibility
+
+- **DSH 0.3.0 support:** Widen `engines.dsh` in `package.json` to include `^0.3.0-alpha.1` so `dsh-superagent` loads on DSH 0.3.0 prereleases and releases ([#5](https://github.com/louisremi/dsh-superagent-prototype/pull/5), [`086187e`](https://github.com/louisremi/dsh-superagent-prototype/commit/086187e)).
+
 ## [v0.1.0-augmented.1] - 2026-12-12
 
 Initial tagged release of the `augmented` fork, summarizing all changes since upstream `main` (`8c32a9d`).
@@ -30,5 +40,6 @@ Initial tagged release of the `augmented` fork, summarizing all changes since up
 - **DSH 0.2.2 and 0.2.3 prerelease support:** Widen `engines.dsh` in `package.json` to `^0.2.1-alpha.2 || ^0.2.2-alpha.2 || ^0.2.3-alpha.1` so the plugin loads without version exemptions on newer DSH prereleases ([`7cad13d`](https://github.com/louisremi/dsh-superagent-prototype/commit/7cad13d)).
 - **Corepack pnpm verification:** Pin `packageManager` in `package.json` to `pnpm@11.7.0` with its `+sha512` integrity hash so Corepack verifies downloads during container builds ([`c4bad78`](https://github.com/louisremi/dsh-superagent-prototype/commit/c4bad78)).
 
-[Unreleased]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.1...augmented
+[Unreleased]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.2...augmented
+[v0.1.0-augmented.2]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.1...v0.1.0-augmented.2
 [v0.1.0-augmented.1]: https://github.com/louisremi/dsh-superagent-prototype/compare/main...v0.1.0-augmented.1
