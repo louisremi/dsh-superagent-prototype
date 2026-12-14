@@ -18,6 +18,12 @@ import { SourceRegistry } from './sources/registry.ts'
 
 /** Container default for the GitHub CLI path; the container holds only the agent's credentials so no wrapper is needed. */
 export const DEFAULT_GITHUB_CLI = '/usr/local/bin/gh'
+/**
+ * Ticket directory root seeded under the workspace root, beside the repository checkout. The plugin's own default,
+ * `<stateDir>/work`, lies in the Harness home, which a Docker daemon attached to the container never mounts: `docker run
+ * -v <ticket dir>` would then mount nothing, and a ticket worktree's `.git` must reach the checkout's, under the workspace.
+ */
+export const DEFAULT_TICKET_ROOT_NAME = '.superagent-tickets'
 const DEFAULT_DISCLOSURE_LINE = 'This is by an automated agent, not a human.'
 const DEFAULT_DISCLOSURE_BLOCK_RE = /(?:^|\n+)Begin every message posted on GitHub, including comments, review replies and PR descriptions, with this line: This is by an automated agent, not a human\.\s+IM messages do not carry it: the bot account already identifies itself\.(?:\n+|$)/
 
@@ -88,6 +94,7 @@ export const SEED_ENV_KEYS = [
   'DSH_SUPERAGENT_REPO_DIR',
   'DSH_SUPERAGENT_AUTO_CLONE',
   'DSH_SUPERAGENT_PREPARE_COMMAND',
+  'DSH_SUPERAGENT_TICKET_ROOT',
   'DSH_SUPERAGENT_BLOCKED_COMMANDS',
   'DSH_SUPERAGENT_COMMIT_AUTHOR',
   'DSH_SUPERAGENT_DISCLOSURE_LINE',
@@ -350,6 +357,14 @@ export function resolveSeedPlan(options: {
   const blockedCommands = envBlocked !== undefined
     ? envBlocked.split(/[\s,]+/).filter(Boolean)
     : seed?.executor?.blockedCommands
+  const envTicketRoot = readEnv(env, 'DSH_SUPERAGENT_TICKET_ROOT')
+  if (envTicketRoot !== undefined && !isAbsolute(envTicketRoot)) {
+    throw new Error(`DSH_SUPERAGENT_TICKET_ROOT must be an absolute path, got ${JSON.stringify(envTicketRoot)}`)
+  }
+  // An explicit empty `executor.directory` in the seed file keeps the plugin's own `<stateDir>/work`.
+  const ticketRoot = envTicketRoot !== undefined
+    ? resolve(envTicketRoot)
+    : seed?.executor?.directory ?? join(workspaceRoot, DEFAULT_TICKET_ROOT_NAME)
   const executor = ExecutorConfigSchema.parse({
     ...envExecModel !== undefined
       ? { model: parseRoleModel(envExecModel, 'DSH_SUPERAGENT_EXECUTOR_MODEL') }
@@ -357,7 +372,7 @@ export function resolveSeedPlan(options: {
     ...envMaxWorkers !== undefined
       ? { maxWorkers: envMaxWorkers }
       : seed?.executor?.maxWorkers !== undefined ? { maxWorkers: seed.executor.maxWorkers } : {},
-    ...seed?.executor?.directory !== undefined ? { directory: seed.executor.directory } : {},
+    directory: ticketRoot,
     prepare,
     ...blockedCommands !== undefined ? { blockedCommands } : {},
   })

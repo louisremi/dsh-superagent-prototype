@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Prompts } from '../src/app/prompts.ts'
 import { Store } from '../src/app/store.ts'
 import { seedForkRules } from '../src/fork-rules.ts'
-import { DEFAULT_GITHUB_CLI, defaultPrepareCommand, parseRoleModel, resolveSeedPlan, writeSeedDatabase } from '../src/seed.ts'
+import { DEFAULT_GITHUB_CLI, DEFAULT_TICKET_ROOT_NAME, defaultPrepareCommand, parseRoleModel, resolveSeedPlan, writeSeedDatabase } from '../src/seed.ts'
 
 const dirs: string[] = []
 function tempDir(): string {
@@ -44,7 +44,19 @@ describe('resolveSeedPlan', () => {
     expect(plan.settings.sources.github).toMatchObject({ enabled: false, config: { repository: '', cli: DEFAULT_GITHUB_CLI, observePulls: true } })
     expect(plan.settings.sources.feishu).toMatchObject({ enabled: false })
     expect(plan.settings.executor.prepare).toBe('')
+    expect(plan.settings.executor.directory).toBe(`/workspace/${DEFAULT_TICKET_ROOT_NAME}`)
     expect(plan.prompts).toBeUndefined()
+  })
+
+  it('seeds the ticket directory root under the workspace root unless the env or the seed file sets it', () => {
+    expect(resolveSeedPlan({ env: {}, workspaceRoot: '/srv/ws' }).settings.executor.directory).toBe(`/srv/ws/${DEFAULT_TICKET_ROOT_NAME}`)
+    const fromEnv = resolveSeedPlan({ env: { DSH_SUPERAGENT_TICKET_ROOT: '/workspace//tickets/' }, seedJson: { executor: { directory: '/elsewhere' } } })
+    expect(fromEnv.hasConfig).toBe(true)
+    expect(fromEnv.settings.executor.directory).toBe('/workspace/tickets')
+    expect(resolveSeedPlan({ seedJson: { executor: { directory: '/srv/tickets' } } }).settings.executor.directory).toBe('/srv/tickets')
+    // An explicit empty value keeps the plugin's own <stateDir>/work.
+    expect(resolveSeedPlan({ seedJson: { executor: { directory: '' } } }).settings.executor.directory).toBe('')
+    expect(() => resolveSeedPlan({ env: { DSH_SUPERAGENT_TICKET_ROOT: 'tickets' } })).toThrow(/DSH_SUPERAGENT_TICKET_ROOT must be an absolute path/)
   })
 
   it('auto-enables GitHub Source, unpauses, and wires the prepare command when repository and allowed accounts are set', () => {
