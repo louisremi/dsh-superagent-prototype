@@ -6,9 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [v0.1.0-augmented.3] - 2026-12-14
+
 ### Changed
 
-- **Ticket directories under the workspace:** Declarative first-start seeding (`src/seed.ts`) now sets the Execution settings' ticket directory root to `/workspace/.superagent-tickets` (beside the repository checkout) instead of leaving the plugin's default `<stateDir>/work`, which lies in the Harness home. A Docker daemon attached to the container mounts only the workspace, so `docker run -v <ticket dir>` mounted nothing and a ticket worktree could not be used in a container (louisremi/deepseek-harness-docker-augmented#341). New `DSH_SUPERAGENT_TICKET_ROOT` (absolute path) chooses another root; the seed file's `executor.directory` still wins over the default, and an empty value keeps `<stateDir>/work`. Existing databases are not changed.
+- **Ticket directories under the workspace:** Declarative first-start seeding (`src/seed.ts`) now sets the Execution settings' ticket directory root to `/workspace/.superagent-tickets` (beside the repository checkout) instead of leaving the plugin's default `<stateDir>/work`, which lies in the Harness home. A Docker daemon attached to the container mounts only the workspace, so `docker run -v <ticket dir>` mounted nothing and a ticket worktree could not be used in a container (louisremi/deepseek-harness-docker-augmented#341). New `DSH_SUPERAGENT_TICKET_ROOT` (absolute path) chooses another root; the seed file's `executor.directory` still wins over the default, and an empty value keeps `<stateDir>/work`. Existing databases are not changed ([#6](https://github.com/louisremi/dsh-superagent-prototype/pull/6), [`a1855f3`](https://github.com/louisremi/dsh-superagent-prototype/commit/a1855f3)).
 
 ## [v0.1.0-augmented.2] - 2026-12-12
 
@@ -44,6 +46,7 @@ Initial tagged release of the `augmented` fork, summarizing all changes since up
 - **DSH 0.2.2 and 0.2.3 prerelease support:** Widen `engines.dsh` in `package.json` to `^0.2.1-alpha.2 || ^0.2.2-alpha.2 || ^0.2.3-alpha.1` so the plugin loads without version exemptions on newer DSH prereleases ([`7cad13d`](https://github.com/louisremi/dsh-superagent-prototype/commit/7cad13d)).
 - **Corepack pnpm verification:** Pin `packageManager` in `package.json` to `pnpm@11.7.0` with its `+sha512` integrity hash so Corepack verifies downloads during container builds ([`c4bad78`](https://github.com/louisremi/dsh-superagent-prototype/commit/c4bad78)).
 
-[Unreleased]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.2...augmented
+[Unreleased]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.3...augmented
+[v0.1.0-augmented.3]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.2...v0.1.0-augmented.3
 [v0.1.0-augmented.2]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.1...v0.1.0-augmented.2
 [v0.1.0-augmented.1]: https://github.com/louisremi/dsh-superagent-prototype/compare/main...v0.1.0-augmented.1
