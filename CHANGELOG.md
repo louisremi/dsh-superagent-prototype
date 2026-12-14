@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Ticket directories under the workspace:** Declarative first-start seeding (`src/seed.ts`) now sets the Execution settings' ticket directory root to `/workspace/.superagent-tickets` (beside the repository checkout) instead of leaving the plugin's default `<stateDir>/work`, which lies in the Harness home. A Docker daemon attached to the container mounts only the workspace, so `docker run -v <ticket dir>` mounted nothing and a ticket worktree could not be used in a container (louisremi/deepseek-harness-docker-augmented#341). New `DSH_SUPERAGENT_TICKET_ROOT` (absolute path) chooses another root; the seed file's `executor.directory` still wins over the default, and an empty value keeps `<stateDir>/work`. Existing databases are not changed.
+
 ## [v0.1.0-augmented.2] - 2026-12-12
 
 ### Fixed

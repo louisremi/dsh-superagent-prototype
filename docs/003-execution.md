@@ -22,7 +22,7 @@ An `idle` Ticket has finished its turn without an outstanding question. A Trigge
 
 ## The Executor
 
-Each Ticket gets an Executor Session named `worker-<ticket id>` and a directory named after the Ticket's short name. Directories are created under the configured execution root, which defaults to `<stateDir>/work`.
+Each Ticket gets an Executor Session named `worker-<ticket id>` and a directory named after the Ticket's short name. Directories are created under the configured execution root, which defaults to `<stateDir>/work`. In this fork, a database created by declarative seeding (`src/seed.ts`) sets that root to `/workspace/.superagent-tickets` instead, beside the repository checkout, so that a Docker daemon which mounts only the workspace sees the Ticket directories at the same path; `DSH_SUPERAGENT_TICKET_ROOT` (an absolute path) or the seed file's `executor.directory` chooses another root, and an empty `executor.directory` keeps `<stateDir>/work`. The root applies to Tickets accepted after it is set: a Ticket keeps the directory it was given.
 
 Executor Sessions run commands without approval as the operator's OS user. Their `dsh-superagent-worker` preset contains the tools needed for work and moves foreground shell commands to background jobs after 5 seconds. This lets a worker receive new messages at the next step instead of waiting for a long command to finish.
 
