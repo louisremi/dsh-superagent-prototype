@@ -6,9 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [v0.1.0-augmented.4] - 2026-12-15
+
 ### Added
 
-- **Pinned GitHub accounts (`login:id`):** A GitHub allowed-list entry (the panel's Policy tab, `policy.sources.github.allowed`, `DSH_SUPERAGENT_GITHUB_ALLOWED`, seed files) may be written `login:id` with the account's numeric GitHub id. It then admits only that login with that id, so a released or renamed login cannot inherit it; unpinned entries still match by login alone, case-insensitively. GitHub actors now carry the numeric id (`ActorRef.uid`); a request stored without one never matches a pinned entry (fails closed).
+- **Pinned GitHub accounts (`login:id`):** A GitHub allowed-list entry (the panel's Policy tab, `policy.sources.github.allowed`, `DSH_SUPERAGENT_GITHUB_ALLOWED`, seed files) may be written `login:id` with the account's numeric GitHub id. It then admits only that login with that id, so a released or renamed login cannot inherit it; unpinned entries still match by login alone, case-insensitively. GitHub actors now carry the numeric id (`ActorRef.uid`); a request stored without one never matches a pinned entry (fails closed). The numeric id must be a positive integer without leading zeros, and the list refuses two entries for the same login (pinned or not), so the service does not start with such a list ([#7](https://github.com/louisremi/dsh-superagent-prototype/pull/7), [`f4b03fb`](https://github.com/louisremi/dsh-superagent-prototype/commit/f4b03fb), [`da65d61`](https://github.com/louisremi/dsh-superagent-prototype/commit/da65d61)).
 
 ## [v0.1.0-augmented.3] - 2026-12-14
 
@@ -50,7 +52,8 @@ Initial tagged release of the `augmented` fork, summarizing all changes since up
 - **DSH 0.2.2 and 0.2.3 prerelease support:** Widen `engines.dsh` in `package.json` to `^0.2.1-alpha.2 || ^0.2.2-alpha.2 || ^0.2.3-alpha.1` so the plugin loads without version exemptions on newer DSH prereleases ([`7cad13d`](https://github.com/louisremi/dsh-superagent-prototype/commit/7cad13d)).
 - **Corepack pnpm verification:** Pin `packageManager` in `package.json` to `pnpm@11.7.0` with its `+sha512` integrity hash so Corepack verifies downloads during container builds ([`c4bad78`](https://github.com/louisremi/dsh-superagent-prototype/commit/c4bad78)).
 
-[Unreleased]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.3...augmented
+[Unreleased]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.4...augmented
+[v0.1.0-augmented.4]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.3...v0.1.0-augmented.4
 [v0.1.0-augmented.3]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.2...v0.1.0-augmented.3
 [v0.1.0-augmented.2]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.1...v0.1.0-augmented.2
 [v0.1.0-augmented.1]: https://github.com/louisremi/dsh-superagent-prototype/compare/main...v0.1.0-augmented.1
