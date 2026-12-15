@@ -57,9 +57,10 @@ export function snapshot(host: ViewHost): Snapshot {
   const settings = store.settings()
   const rules = new Map(settings.policy.rules.map(rule => [rule.id, rule.name]))
   const named = (name: string) => ({ zh: name, en: name })
-  const actor = ({ source, id }: ActorRef, human?: boolean): ActorView => {
+  const actor = ({ source, id, uid }: ActorRef, human?: boolean): ActorView => {
     if (!id) return { source, id }
-    const entry = allowedSender(settings, { source, id }) ?? listedBot(settings, { source, id })
+    const known = { source, id, ...uid !== undefined ? { uid } : {} }
+    const entry = allowedSender(settings, known) ?? listedBot(settings, known)
     if (entry) return { source, id, name: named(entry.name || entry.id) }
     const unnamed = sources.kind(source)?.policy?.unnamed
     return { source, id, name: unnamed ? human === false ? unnamed.bot : unnamed.person : named(id) }
