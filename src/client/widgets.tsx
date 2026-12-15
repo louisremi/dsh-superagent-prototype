@@ -2,7 +2,7 @@
 import { Fragment, useState, type ReactNode } from 'react'
 import type { SetupProblem } from '../setup.ts'
 import { Button, Icon, InfoTip, Modal, StateDot, type DotState, type IconName } from './controls.tsx'
-import { inlines, linkify, markdownBlocks, type Inline } from './markdown.ts'
+import { inlines, linkify, markdownBlocks, safeHttpUrl, type Inline } from './markdown.ts'
 import { useAction, usePanel, usePanelData } from './provider.tsx'
 import { settingsRoute, type SettingsGroup } from './route.ts'
 import { errorText, fullTime, readableMarkers, setupText, when } from './text.ts'
@@ -43,10 +43,16 @@ export function KeyValues({ rows }: { rows: [string, ReactNode][] }) {
 }
 
 function Inlines({ parts }: { parts: Inline[] }) {
-  return <>{parts.map((part, index) => part.kind === 'bold' ? <strong key={index}>{part.text}</strong>
-    : part.kind === 'code' ? <code key={index} className="dt-code">{part.text}</code>
-    : part.kind === 'link' ? <a key={index} className="dt-inline-link" href={part.url} title={part.url} {...external}>{part.text}</a>
-    : <Fragment key={index}>{part.text}</Fragment>)}</>
+  return <>{parts.map((part, index) => {
+    if (part.kind === 'bold') return <strong key={index}>{part.text}</strong>
+    if (part.kind === 'code') return <code key={index} className="dt-code">{part.text}</code>
+    if (part.kind === 'link') {
+      const safe = safeHttpUrl(part.url)
+      return safe ? <a key={index} className="dt-inline-link" href={safe} title={safe} {...external}>{part.text}</a>
+        : <Fragment key={index}>{part.text}</Fragment>
+    }
+    return <Fragment key={index}>{part.text}</Fragment>
+  })}</>
 }
 /** Renders a safe Markdown subset (headings, lists, paragraphs, bold, inline code, links) without interpreting raw HTML. */
 export function MarkdownLite({ text }: { text: string }) {
@@ -95,10 +101,14 @@ export function SessionButton({ sessionId, label,
     onClick={() => { openSession(sessionId).catch(error => notify(errorText(error))) }}>{label ?? t('openSession')}</Button>
 }
 export function ExternalLink({ href, children, icon = 'external' }: { href: string; children: ReactNode; icon?: IconName }) {
-  return <a className="dt-inline-link dt-icon-link" href={href} {...external}><Icon name={icon} size={13} />{children}</a>
+  const safe = safeHttpUrl(href)
+  if (!safe) return <span className="dt-inline-link dt-icon-link"><Icon name={icon} size={13} />{children}</span>
+  return <a className="dt-inline-link dt-icon-link" href={safe} {...external}><Icon name={icon} size={13} />{children}</a>
 }
 export function ActionLink({ href, children, icon = 'external' }: { href: string; children: ReactNode; icon?: IconName }) {
-  return <a className="dt-btn dt-btn-outline dt-btn-sm" href={href} {...external}><span className="dt-btn-icon"><Icon name={icon}
+  const safe = safeHttpUrl(href)
+  if (!safe) return null
+  return <a className="dt-btn dt-btn-outline dt-btn-sm" href={safe} {...external}><span className="dt-btn-icon"><Icon name={icon}
     size={14} /></span>{children}</a>
 }
 export function StageMark({ state, icon, label }: { state: DotState; icon: IconName; label: string }) {

@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import type { DecisionRow, ThreadFacts, ThreadRow, TicketRow } from './api.ts'
 import { Icon, Tag } from './controls.tsx'
+import { safeHttpUrl } from './markdown.ts'
 import { decisionMark, threadMark, ticketMark } from './marks.ts'
 import { usePanel } from './provider.tsx'
 import { actorName, localized, readableMarkers, reasonLabel, valueLabel } from './text.ts'
@@ -110,7 +111,8 @@ function ThreadChip({ thread }: { thread: Pick<ThreadFacts, 'source' | 'facts' |
       {fact.label && <span className="dt-chip-label">{localized(t, fact.label)}</span>}{localized(t, fact.value)}
     </span>)}
   </>
-  return thread.url ? <a className="dt-chip dt-chip-link" href={thread.url} target="_blank" rel="noopener noreferrer" title={thread.title}>
+  const safeUrl = safeHttpUrl(thread.url)
+  return safeUrl ? <a className="dt-chip dt-chip-link" href={safeUrl} target="_blank" rel="noopener noreferrer" title={thread.title}>
     {cells}<span className="dt-chip-open"><Icon name="external" size={11} /></span>
   </a> : <span className="dt-chip">{cells}</span>
 }

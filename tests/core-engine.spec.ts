@@ -30,6 +30,7 @@ function harness(policyOverrides: Partial<Policy> = {}, { emit, prepareTicket }:
     get version() { return version }, get paused() { return paused }, evalTimeoutMs: 60_000,
     gate: (t, thread) => !t.human ? { admissible: false, reason: 'not human' } : t.actor.id === 'alice' ? { admissible: true, strength: 'explicit', basis: { via: 'listed' } } : thread.subscriptions.length ? { admissible: true, strength: 'inferred', basis: { via: 'followup' } } : { admissible: false, reason: 'not a member' },
     revalidate: () => version !== 'revoked',
+    canFollowUp: t => t.human,
     admitsInferred: rules => rules.length > 0,
     ...policyOverrides,
   }
@@ -1617,5 +1618,50 @@ describe('ignores from the card', () => {
     // Accepting an inferred candidate still takes an assessment's matched rules.
     h.engine.receive(trigger('5', { actor: guest })); h.engine.reevaluate('5'); h.pump()
     expect(() => h.engine.decide('5', { kind: 'accept', title: 'Fix', scope: 'small', reason: 'chat' })).toThrow(new UserError('notExplicit'))
+  })
+})
+describe('follow-up authorization', () => {
+  it('blocks unauthorized human senders from steering live tickets, resuming ended tickets, or attaching to tickets', () => {
+    const h = harness({ canFollowUp: t => t.human && t.actor.id === 'alice', gate: t => t.human && t.actor.id === 'alice'
+      ? { admissible: true, strength: 'explicit', basis: { via: 'listed' } } : { admissible: false, reason: 'not_a_member' } })
+    const ticketId = accepted(h).ticketId!
+    // Unlisted guest comment on a live subscribed thread does not reach the worker.
+    h.engine.receive(trigger('2', { actor: guest })); h.pump()
+    expect(h.repo.tickets.get(ticketId)!.inputs).toEqual([])
+    expect(h.repo.triggers.disposition('2')!.fanout).toEqual([])
+    expect(() => h.engine.attach(ticketId, '2')).toThrow(new UserError('senderNotAllowed'))
+    // After the ticket ends, an unlisted guest cannot wake it either.
+    h.engine.report(ticketId, { state: 'dropped', summary: 'done' })
+    h.tick(1); h.engine.receive(trigger('3', { actor: guest })); h.pump()
+    expect(h.repo.tickets.get(ticketId)!.ended).toBeDefined()
+    expect(h.repo.tickets.get(ticketId)!.inputs).toEqual([])
+    expect(() => h.engine.attach(ticketId, '3')).toThrow(new UserError('senderNotAllowed'))
+    // An authorized sender still resumes the ended ticket.
+    h.tick(1); h.engine.receive(trigger('4', { actor: member })); h.pump()
+    expect(h.repo.tickets.get(ticketId)!.ended).toBeUndefined()
+  })
+  it('re-checks sender authorization in wake after a pause and drops triggers from senders revoked while paused', () => {
+    const allowed = new Set(['alice', 'bob'])
+    const h = harness({ canFollowUp: t => t.human && allowed.has(t.actor.id) })
+    const ticketId = accepted(h).ticketId!
+    h.engine.report(ticketId, { state: 'dropped', summary: 'done' })
+    h.setPaused(true)
+    h.tick(1); h.engine.receive(trigger('2', { actor: { source: 'chat', id: 'bob' } }))
+    // Bob is removed from allowed before processing resumes: ticket stays ended and releases Bob's message.
+    allowed.delete('bob')
+    h.setPaused(false); h.pump()
+    expect(h.repo.tickets.get(ticketId)!.ended).toBeDefined()
+    expect(h.repo.tickets.get(ticketId)!.undelivered).toEqual([])
+    // When both a revoked and a still-allowed sender queued while paused, only the allowed sender's input resumes and reaches the worker.
+    allowed.add('bob')
+    h.setPaused(true)
+    h.tick(1); h.engine.receive(trigger('3', { actor: { source: 'chat', id: 'bob' } }))
+    h.tick(1); h.engine.receive(trigger('4', { actor: member }))
+    allowed.delete('bob')
+    h.setPaused(false); h.pump()
+    expect(h.repo.tickets.get(ticketId)!.ended).toBeUndefined()
+    const deliveredTriggers = h.delivered.map(([, id]) => id)
+    expect(deliveredTriggers).toContain(key('input', ticketId, 'trigger', '4'))
+    expect(deliveredTriggers).not.toContain(key('input', ticketId, 'trigger', '3'))
   })
 })

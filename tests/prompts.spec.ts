@@ -35,12 +35,14 @@ it('saves team sections and skills as versions that survive a restart, with hist
     expect(store.get('settings-revision')).toBeUndefined()
     store.close(); store = new Store(join(dir, 'db')); prompts = promptsOf(store)
     expect(prompts.current()).toMatchObject({ revision: 1, config })
-    prompts.save(prompts.version(0).config, 1, 'tool')
+    prompts.save(prompts.version(0).config, 1, 'panel')
     expect(prompts.current()).toMatchObject({ revision: 2, previousRevision: 1, config: defaultPrompts() })
     expect(prompts.history(0, 1)).toMatchObject({ revisions: [{ revision: 2 }], next_offset: 1 })
     expect(prompts.history(2, 1).next_offset).toBeNull()
     expect(prompts.history(1, 1).revisions[0]).toMatchObject({ revision: 1, changed: ['scope', 'delivery', 'skill/release'] })
     expect(() => prompts.save(config, 1, 'panel')).toThrow('version changed')
+    expect(() => prompts.save(config, 2, 'tool')).toThrow(new UserError('panelOnlyPrompts'))
+    expect(() => prompts.save(config, 2, 'sync')).toThrow(new UserError('panelOnlyPrompts'))
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }) }
 })
 
@@ -217,7 +219,7 @@ describe('overrides of built-in parts', () => {
     withStore(store => {
       const prompts = promptsOf(store)
       const first = prompts.save(config({ 'runtime/shared': { text: 'Ours.', base: 'earlier' } }), 0, 'panel')
-      const second = prompts.save(config({ 'runtime/shared': { text: 'Ours, edited.' } }), first.revision, 'tool')
+      const second = prompts.save(config({ 'runtime/shared': { text: 'Ours, edited.' } }), first.revision, 'panel')
       expect(second.config.overrides!['runtime/shared']).toEqual({ text: 'Ours, edited.', base: 'earlier' })
       // Keeping the team's text after an upgrade changes only the base, which the history names.
       const rebased = prompts.save(config({ 'runtime/shared': { text: 'Ours, edited.', base: builtInBase(sharedPrompt) } }), second.revision, 'panel')

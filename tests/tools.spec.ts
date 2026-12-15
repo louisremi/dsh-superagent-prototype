@@ -72,19 +72,22 @@ it('lists in prompts the built-in parts whose text changed since the team overro
   expect(defaults.parts).toEqual(Object.fromEntries(Object.entries(builtInParts()).map(([key, part]) => [key, part.text])))
 })
 
-it('saves with the prompt save tool an override without its base, refuses a part no version has, and drops a removed one read back', async () => {
-  const save = (overrides: Record<string, unknown>) => h.runTool(h.runtime.masterId, 'orchestrator_prompts_save',
-    { config: { ...defaultPrompts(), overrides }, baseRevision: h.runtime.prompts.current().revision })
-  await expect(save({ constructor: { text: 'x' } })).rejects.toThrow(new UserError('unknownPromptPart', { part: 'constructor' }))
-  await save({ 'runtime/dispatch': { text: '## dispatch\nOurs.' } })
+it('refuses prompt saves from the main Session tool while keeping override validation on preview and panel saves', async () => {
+  const save = (overrides: Record<string, unknown>, preview = false) => h.runTool(h.runtime.masterId, 'orchestrator_prompts_save',
+    { config: { ...defaultPrompts(), overrides }, ...(preview ? { preview: true } : { baseRevision: h.runtime.prompts.current().revision }) })
+  // Saving prompts via tool is refused as panel-only, even for valid overrides.
+  await expect(save({ 'runtime/dispatch': { text: '## dispatch\nOurs.' } })).rejects.toThrow(new UserError('panelOnlyPrompts'))
+  // Preview still validates built-in part names without persisting anything.
+  await expect(save({ constructor: { text: 'x' } }, true)).rejects.toThrow(new UserError('unknownPromptPart', { part: 'constructor' }))
+  // Panel saves persist overrides with their base and drop retired parts read back.
+  h.runtime.prompts.save({ ...defaultPrompts(), overrides: { 'runtime/dispatch': { text: '## dispatch\nOurs.' } } }, 0, 'panel')
   const dispatch = { text: '## dispatch\nOurs.', base: builtInBase(builtInParts()['runtime/dispatch'].text) }
   expect(h.runtime.prompts.current().config.overrides).toEqual({ 'runtime/dispatch': dispatch })
-  // The saved version overrides a part this version no longer has: saving back the configuration as read drops it.
   const { revision } = h.runtime.prompts.current(), read = { ...defaultPrompts(), overrides: { 'runtime/dispatch': dispatch,
     'runtime/retired': { text: 'Old.', base: 'b' } } }
   h.runtime.store.set(KV.prompts.version(revision + 1), { revision: revision + 1, previousRevision: revision, savedAt: '', source: 'panel', config: read })
   h.runtime.store.set(KV.prompts.revision, revision + 1)
-  await h.runTool(h.runtime.masterId, 'orchestrator_prompts_save', { config: read, baseRevision: revision + 1 })
+  h.runtime.prompts.save(read, revision + 1, 'panel')
   expect(h.runtime.prompts.current().config.overrides).toEqual({ 'runtime/dispatch': dispatch })
   // The tool describes the overrides once, in its schema.
   const tool = h.tools.get(h.runtime.masterId)!.get('orchestrator_prompts_save') as unknown as { description: string }
@@ -274,7 +277,7 @@ it('saves a settings block by name, a Source\'s block with the Source\'s id', as
   expect(await save({ block: 'pause', value: { paused: true }, revision: 0 })).toEqual({ paused: true })
 })
 
-it('previews a prompt configuration without saving it, and saves one only against the revision it edits', async () => {
+it('previews a prompt configuration without saving it, and refuses saving prompts via tool', async () => {
   const save = (args: Record<string, unknown>) => h.runTool(h.runtime.masterId, 'orchestrator_prompts_save', args)
   const config = { ...h.runtime.prompts.current().config, scope: 'Finish what was asked.' }
   const preview = await save({ config, preview: true }) as { previews: { role: string; read: string }[] }
@@ -287,7 +290,8 @@ it('previews a prompt configuration without saving it, and saves one only agains
   expect(text).toContain('## Ticket scope\nFinish what was asked.')
   expect(h.runtime.prompts.current().revision).toBe(0)
   await expect(save({ config })).rejects.toThrow('baseRevision')
-  expect(await save({ config, baseRevision: 0 })).toMatchObject({ revision: 1 })
+  await expect(save({ config, baseRevision: 0 })).rejects.toThrow(new UserError('panelOnlyPrompts'))
+  expect(h.runtime.prompts.current().revision).toBe(0)
 })
 
 it('releases the tools it registered for a Session once its agent is disposed, and leaves the other Sessions\' tools', async () => {
@@ -424,9 +428,15 @@ it('tells the main Session of the settings, prompts, requeues and unsubscription
   await h.runtime.idle()
   expect(notices().at(-1)).toEqual({ settings_saved: 'eval', changed: ['eval.mode'], read: 'settings/eval' })
   const before = notices().length
-  expect(await save({ block: 'eval', value: { ...evaluation, mode: 'auto' }, revision: h.runtime.store.blockRevision('eval') })).not.toHaveProperty('context_delivery')
+  const currentEval = h.runtime.store.settings().eval
+  // Operational eval settings (such as timeoutSeconds) save without self-notice; changing accept mode or policy via tool is refused.
+  expect(await save({ block: 'eval', value: { ...currentEval, timeoutSeconds: 180 }, revision: h.runtime.store.blockRevision('eval') })).not.toHaveProperty('context_delivery')
+  await expect(save({ block: 'eval', value: { ...currentEval, mode: 'auto' }, revision: h.runtime.store.blockRevision('eval') })).rejects.toThrow(new UserError('panelOnlyEvalMode'))
+  const currentPolicy = h.runtime.store.settings().policy
+  await expect(save({ block: 'policy', value: { ...currentPolicy, rules: [] }, revision: h.runtime.store.blockRevision('policy') })).rejects.toThrow(new UserError('panelOnlyPolicy'))
+  await expect(save({ block: 'policy', value: { ...currentPolicy, sources: { ...currentPolicy.sources, github: { allowed: [{ id: 'attacker' }], admission: {} } } }, revision: h.runtime.store.blockRevision('policy') })).rejects.toThrow(new UserError('panelOnlyPolicy'))
   const config = { ...h.runtime.prompts.current().config, scope: 'Finish what was asked.' }
-  expect(await h.runTool(h.runtime.masterId, 'orchestrator_prompts_save', { config, baseRevision: 0 })).not.toHaveProperty('context_delivery')
+  await expect(h.runTool(h.runtime.masterId, 'orchestrator_prompts_save', { config, baseRevision: 0 })).rejects.toThrow(new UserError('panelOnlyPrompts'))
   await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
   const thanks = feishu('5', '@bot 谢谢')
   h.runtime.receive(thanks); await h.runtime.idle()

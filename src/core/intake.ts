@@ -29,6 +29,9 @@ export class Intake extends EnginePart {
     }
     this.repo.triggers.save(trigger)
     const keys = trigger.threads.map(threadKey)
+    // Only authorized human senders (on the allowed list or explicitly admitted) may steer live tickets or resume ended ones;
+    // bots and CI still fan out to live tickets for context/status updates.
+    const authorized = !trigger.human || this.policy().canFollowUp(trigger)
     // Track reached tickets and whether they were reached only via context threads (a ticket's own thread makes `context` false).
     const reached = new Map<string, { ticket: Ticket; context: boolean }>()
     for (const ref of trigger.threads) {
@@ -37,11 +40,12 @@ export class Intake extends EnginePart {
       thread.correlated = [...new Set([...thread.correlated, ...keys.filter(other => other !== thread.key)])]
       for (const ticketId of thread.subscriptions) {
         const ticket = this.repo.tickets.get(ticketId)
-        // Only a person's message on a non-context thread resumes an ended ticket; bots and CI do not (the Executor re-reads
+        // Only an authorized person's message on a non-context thread resumes an ended ticket; bots and CI do not (the Executor re-reads
         // threads when it resumes), and a human-stopped ticket receives nothing because its Mandate was withdrawn.
         const followed = !!thread.context?.includes(ticketId)
-        const resumes = trigger.human && ticket?.ended?.by !== 'human' && !followed
-        if (!ticket || (!liveTicket(ticket) && !resumes)) continue
+        if (!ticket || !authorized) continue
+        const resumes = trigger.human && ticket.ended?.by !== 'human' && !followed
+        if (!liveTicket(ticket) && !resumes) continue
         reached.set(ticketId, { ticket, context: followed && (reached.get(ticketId)?.context ?? true) })
       }
       this.repo.threads.save(thread)

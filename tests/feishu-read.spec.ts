@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { Commands } from '../src/infra/commands.ts'
 import { testDeployment } from './fixtures/deployment.ts'
-import { feishuRead, readFeishu, feishuReferences, readFeishuLink } from '../src/sources/feishu-read.ts'
+import { feishuRead, feishuView, readFeishu, feishuReferences, readFeishuLink } from '../src/sources/feishu-read.ts'
+import { feishuTrigger } from '../src/sources/feishu-trigger.ts'
 import type { FeishuRef } from '../src/sources/feishu-read.ts'
 const commands = new Commands(() => testDeployment(), {}, new AbortController().signal)
 const event: FeishuRef = { triggerId: 'source', chatId: 'oc_chat', messageId: 'om_source' }
@@ -89,4 +90,16 @@ it('reads the chat around a message by time: five before it, the message and fiv
   const earlier = await feishuRead(commands, ref, 'feishu/source/around/older', 20)
   expect('messages' in earlier && earlier.messages.map(message => message.id)).toEqual(['om_-7', 'om_-6'])
   expect(params(4)).toMatchObject({ page_token: 'older', page_size: 10 })
+})
+
+it('rejects non-http(s) URL schemes in Feishu message links', async () => {
+  const lark = vi.spyOn(commands, 'lark')
+  for (const bad of ['javascript:alert(1)', 'data:text/html,<script>alert(1)</script>', 'file:///etc/passwd']) {
+    lark.mockResolvedValueOnce({ messages: [{ message_id: 'om_source', chat_id: 'oc_chat', message_app_link: bad }] })
+    await expect(readFeishuLink(commands, event)).rejects.toThrow()
+    expect(() => feishuTrigger({ message_id: 'om_1', chat_id: 'oc_chat', chat_type: 'group', sender_id: 'ou_u', sender_type: 'user',
+      content: 'hi', create_time: '1700000000000', message_app_link: bad }, 'ou_bot', 'cli_bot')).toThrow()
+    expect(feishuView({ ...message, message_app_link: bad })).not.toHaveProperty('url')
+  }
+  expect(feishuView({ ...message, message_app_link: 'https://applink.feishu.cn/ok' })).toMatchObject({ url: 'https://applink.feishu.cn/ok' })
 })

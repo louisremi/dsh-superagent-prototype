@@ -83,15 +83,22 @@ it('answers only a same-origin request from the panel on the loopback address', 
   expect(() => serve({}, '0.0.0.0')).toThrow('Orchestrator management requires a loopback Web server')
 })
 
-it('also answers a same-origin request through a trusted proxy host', () => {
+it('also answers a same-origin request through a trusted proxy host, requiring https unless http is explicitly configured', () => {
   const trusted = trustedHosts(' Panel.example.ts.net , ,other.example ')
   expect(trusted).toEqual(['panel.example.ts.net', 'other.example'])
-  const check = (headers: Headers) => sameOrigin({ headers: { 'x-orchestrator-request': '1', ...headers } as never }, 3082, trusted)
+  const check = (headers: Headers, list: readonly string[] = trusted) => sameOrigin({ headers: { 'x-orchestrator-request': '1', ...headers } as never }, 3082, list)
   expect(check({ host: 'panel.example.ts.net', origin: 'https://panel.example.ts.net' })).toBe(true)
+  expect(check({ host: 'panel.example.ts.net', origin: 'http://panel.example.ts.net' })).toBe(false)
   expect(check({ host: 'panel.example.ts.net' })).toBe(true)
   expect(check({ host: 'panel.example.ts.net', origin: 'https://evil.example' })).toBe(false)
   expect(check({ host: 'evil.example', origin: 'https://evil.example' })).toBe(false)
   expect(check({ host: 'panel.example.ts.net', origin: 'https://panel.example.ts.net', 'x-orchestrator-request': undefined })).toBe(false)
+  // Explicitly prefixing http:// opts a trusted proxy host into http:// origins only.
+  const httpList = trustedHosts('http://internal.lan, https://secure.example')
+  expect(check({ host: 'internal.lan', origin: 'http://internal.lan' }, httpList)).toBe(true)
+  expect(check({ host: 'internal.lan', origin: 'https://internal.lan' }, httpList)).toBe(false)
+  expect(check({ host: 'secure.example', origin: 'https://secure.example' }, httpList)).toBe(true)
+  expect(check({ host: 'secure.example', origin: 'http://secure.example' }, httpList)).toBe(false)
   // Without configured hosts, only loopback answers.
   expect(sameOrigin({ headers: { host: 'panel.example.ts.net', 'x-orchestrator-request': '1' } }, 3082, [])).toBe(false)
   expect(sameOrigin({ headers: { host: '127.0.0.1:3082', 'x-orchestrator-request': '1' } }, 3082, [])).toBe(true)
