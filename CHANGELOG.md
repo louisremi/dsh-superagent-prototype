@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Pinned GitHub accounts (`login:id`):** A GitHub allowed-list entry (the panel's Policy tab, `policy.sources.github.allowed`, `DSH_SUPERAGENT_GITHUB_ALLOWED`, seed files) may be written `login:id` with the account's numeric GitHub id. It then admits only that login with that id, so a released or renamed login cannot inherit it; unpinned entries still match by login alone, case-insensitively. GitHub actors now carry the numeric id (`ActorRef.uid`); a request stored without one never matches a pinned entry (fails closed).
+
 ## [v0.1.0-augmented.3] - 2026-12-14
 
 ### Changed

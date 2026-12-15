@@ -59,6 +59,14 @@ describe('resolveSeedPlan', () => {
     expect(() => resolveSeedPlan({ env: { DSH_SUPERAGENT_TICKET_ROOT: 'tickets' } })).toThrow(/DSH_SUPERAGENT_TICKET_ROOT must be an absolute path/)
   })
 
+  it('takes pinned login:id entries from DSH_SUPERAGENT_GITHUB_ALLOWED and refuses malformed ones', () => {
+    const env = (allowed: string) => ({ DSH_SUPERAGENT_GITHUB_REPOSITORY: 'acme/widgets', DSH_SUPERAGENT_GITHUB_ALLOWED: allowed })
+    const plan = resolveSeedPlan({ env: env('alice:123, bob') })
+    expect(plan.settings.policy.sources.github?.allowed).toEqual([{ id: 'alice:123' }, { id: 'bob' }])
+    expect(plan.settings.paused).toBe(false)
+    expect(() => resolveSeedPlan({ env: env('alice:') })).toThrow()
+  })
+
   it('auto-enables GitHub Source, unpauses, and wires the prepare command when repository and allowed accounts are set', () => {
     const plan = resolveSeedPlan({
       env: {

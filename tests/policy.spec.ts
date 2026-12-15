@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SettingsSchema, assessmentOutcome, policyEffects, settingsPolicy, policyVersion, allowedSender, anyoneAllowed, type Settings } from '../src/policy.ts'
+import { SettingsSchema, assessmentOutcome, policyEffects, settingsPolicy, policyVersion, allowedSender, anyoneAllowed, sameSender, type Settings } from '../src/policy.ts'
 import type { MandateBasis } from '../src/core/index.ts'
 import { migrateSettings } from '../src/app/migration.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
@@ -26,6 +26,8 @@ const thread = (subscriptions: string[] = []): Thread => ({ key: 'feishu:x', ref
 const feishu = (overrides: Partial<Trigger> & { meta?: Record<string, unknown> } = {}): Trigger => ({ id: 't', source: 'feishu', threads: [{ source: 'feishu', id: 'x' }], actor: { source: 'feishu', id: MEMBER }, human: true, at: '', text: 'hi', addressed: 'mention', meta: { chatId: CHAT, direct: false, mentioned: true }, ...overrides })
 const unaddressed = (overrides: Partial<Trigger> = {}): Trigger => { const { addressed: _addressed, ...rest } = feishu(overrides); return rest }
 const github = (login: string, addressed?: 'mention'): Trigger => ({ id: 'g', source: 'github', threads: [{ source: 'github', id: '1' }], actor: { source: 'github', id: login }, human: true, at: '', text: 'x', ...addressed ? { addressed } : {}, meta: { number: 1, isPr: true } })
+const pinnedPolicy = (id: string) => setup(SettingsSchema.parse({ policy: { sources: { github: { allowed: [{ id }] } } }, eval: { mode: 'auto' } })).policy
+const githubUid = (login: string, uid?: string): Trigger => ({ ...github(login, 'mention'), actor: { source: 'github', id: login, ...uid ? { uid } : {} } })
 const ticket = { id: 'ticket', ended: { at: '', by: 'executor', reason: 'closed', outcome: 'closed' } } as Ticket
 
 describe('source scope', () => {
@@ -48,6 +50,32 @@ describe('source scope', () => {
   })
   it('filters everything from a disabled Source', () => {
     expect(setup({ ...base, sources: { ...base.sources, github: { enabled: false, config: {} } } }).sources.scope(github('anyone'))).toEqual({ listened: false, reason: 'source_disabled' })
+  })
+})
+describe('pinned GitHub accounts', () => {
+  it('admits a login:id entry only for that login with that numeric id', () => {
+    const pinned = pinnedPolicy('Alice:123')
+    expect(pinned.gate(githubUid('alice', '123'), thread(), [])).toMatchObject({ admissible: true, strength: 'explicit' })
+    // Same login, another account (the login was released and re-registered).
+    expect(pinned.gate(githubUid('alice', '999'), thread(), [])).toMatchObject({ admissible: false, reason: 'not_a_member' })
+    // Same id, another login (renamed): stale entries fail closed.
+    expect(pinned.gate(githubUid('alice2', '123'), thread(), [])).toMatchObject({ admissible: false })
+    // An actor stored without an id never matches a pinned entry.
+    expect(pinned.gate(githubUid('alice'), thread(), [])).toMatchObject({ admissible: false })
+  })
+  it('keeps matching an unpinned entry by login alone, with or without an id', () => {
+    const open = pinnedPolicy('alice')
+    expect(open.gate(githubUid('ALICE', '999'), thread(), [])).toMatchObject({ admissible: true })
+    expect(open.gate(githubUid('alice'), thread(), [])).toMatchObject({ admissible: true })
+  })
+  it('does not read a Feishu id containing digits after a colon as a pin', () => {
+    expect(sameSender('ou_x:1', { source: 'feishu', id: 'ou_x:1' })).toBe(true)
+  })
+  it('accepts login:id in the GitHub allowed list and refuses other shapes', () => {
+    const valid = (id: string) => { try { githubKind.policy!.schema.parse({ allowed: [{ id }] }); return true } catch { return false } }
+    expect(valid('alice')).toBe(true)
+    expect(valid('alice:123')).toBe(true)
+    for (const bad of ['alice:', ':123', 'alice:12x', 'alice:1:2', 'a lice']) expect(valid(bad)).toBe(false)
   })
 })
 describe('gate', () => {

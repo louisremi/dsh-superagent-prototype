@@ -116,8 +116,18 @@ export const POLICY_REVISION = 'mandate-v3'
 export function policyVersion(settings: Settings): string {
   return key(POLICY_REVISION, JSON.stringify({ rules: settings.policy.rules, mode: settings.eval.mode, sources: settings.policy.sources }))
 }
+/**
+ * Whether the allowed-list entry `listed` names `actor`. A GitHub entry may be pinned as `login:id`: it then names only the
+ * account with that login and that numeric id, so a renamed or reissued login does not inherit it. An actor without an
+ * id (stored before ids were recorded) never matches a pinned entry. Unpinned entries match by login alone.
+ */
+export function sameSender(listed: string, actor: ActorRef): boolean {
+  const pinned = actor.source === 'github' ? /^([^:]+):(\d+)$/.exec(listed) : null
+  if (!pinned) return sameName(listed, actor.id)
+  return sameName(pinned[1]!, actor.id) && pinned[2] === actor.uid
+}
 export function allowedSender(settings: Settings, actor: ActorRef): z.infer<typeof AllowedSchema> | undefined {
-  return settings.policy.sources[actor.source]?.allowed.find(entry => sameName(entry.id, actor.id))
+  return settings.policy.sources[actor.source]?.allowed.find(entry => sameSender(entry.id, actor))
 }
 /** Look up `actor` in the Source's `bots` policy list (validated by the Source's kind), whose messages are admitted as inferred candidates at most. */
 export function listedBot(settings: Settings, actor: ActorRef): z.infer<typeof AllowedSchema> | undefined {
