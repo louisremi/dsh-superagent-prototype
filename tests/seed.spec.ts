@@ -64,7 +64,7 @@ describe('resolveSeedPlan', () => {
     const plan = resolveSeedPlan({ env: env('alice:123, bob') })
     expect(plan.settings.policy.sources.github?.allowed).toEqual([{ id: 'alice:123' }, { id: 'bob' }])
     expect(plan.settings.paused).toBe(false)
-    expect(() => resolveSeedPlan({ env: env('alice:') })).toThrow()
+    for (const bad of ['alice:', 'alice:0', 'alice:0123', 'alice, alice:123']) expect(() => resolveSeedPlan({ env: env(bad) })).toThrow()
   })
 
   it('auto-enables GitHub Source, unpauses, and wires the prepare command when repository and allowed accounts are set', () => {

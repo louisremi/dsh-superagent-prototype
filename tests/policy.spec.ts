@@ -72,10 +72,13 @@ describe('pinned GitHub accounts', () => {
     expect(sameSender('ou_x:1', { source: 'feishu', id: 'ou_x:1' })).toBe(true)
   })
   it('accepts login:id in the GitHub allowed list and refuses other shapes', () => {
-    const valid = (id: string) => { try { githubKind.policy!.schema.parse({ allowed: [{ id }] }); return true } catch { return false } }
-    expect(valid('alice')).toBe(true)
-    expect(valid('alice:123')).toBe(true)
-    for (const bad of ['alice:', ':123', 'alice:12x', 'alice:1:2', 'a lice']) expect(valid(bad)).toBe(false)
+    const valid = (ids: string[]) => { try { githubKind.policy!.schema.parse({ allowed: ids.map(id => ({ id })) }); return true } catch { return false } }
+    expect(valid(['alice'])).toBe(true)
+    expect(valid(['alice:123'])).toBe(true)
+    expect(valid(['alice:123', 'bob'])).toBe(true)
+    for (const bad of ['alice:', ':123', 'alice:0', 'alice:0123', 'alice:12x', 'alice:1:2', 'a lice']) expect(valid([bad])).toBe(false)
+    // Duplicate or shadowing logins (case-insensitively) are refused so an unpinned entry cannot defeat a pin.
+    for (const dup of [['alice', 'alice:123'], ['Alice', 'alice'], ['alice:123', 'ALICE:456']]) expect(valid(dup)).toBe(false)
   })
 })
 describe('gate', () => {

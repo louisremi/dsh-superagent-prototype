@@ -331,6 +331,7 @@ describe('github source', () => {
     // A review bot on an ordinary account counts as a person here; the prompts name it as automated.
     expect(commentTrigger({ id: 6, body: 'x', user: { login: 'carol', id: 42, type: 'User' } }, { number: 7, isPr: false }, 'conversation', 'agent-bot').actor).toEqual({ source: 'github', id: 'carol', uid: '42' })
     expect(commentTrigger({ id: 6, body: 'x', user: UserSchema.parse(null) }, { number: 7, isPr: false }, 'conversation', 'agent-bot').actor).toEqual({ source: 'github', id: 'ghost' })
+    for (const badId of [0, -1, 1.5]) expect(() => UserSchema.parse({ login: 'carol', id: badId })).toThrow()
     expect(commentTrigger({ id: 6, body: 'x', user: { login: 'review-bot', type: 'User' } }, { number: 7, isPr: false }, 'conversation', 'agent-bot').human).toBe(true)
     expect(commentTrigger({ id: 7, body: 'x', user: { login: 'ci[bot]', type: 'Bot' } }, { number: 7, isPr: false }, 'conversation', 'agent-bot').human).toBe(false)
     // A review decision reaches the ticket even without a body; a plain review comment carries only its body.
