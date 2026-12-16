@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Default ticket branch prefix (`superagent/`):** Declarative first-start seeding (`src/seed.ts`, `defaultPrepareCommand`) and the deployment/setup guides now use the `superagent/` branch prefix (`DEFAULT_BRANCH_PREFIX`) instead of `agent/`, avoiding Git `directory file conflict` rejections on repositories that already have a branch named `agent` (louisremi/dsh-software-factory#366). PR-to-ticket matching still keys off the branch's last path segment, so existing `agent/*` branches keep working and existing databases are not changed ([#15](https://github.com/louisremi/dsh-superagent-prototype/pull/15), [`97a6e62`](https://github.com/louisremi/dsh-superagent-prototype/commit/97a6e62)).
+
 ### Build & Compatibility
 
 - **Pull request checks:** GitHub Actions now run `pnpm check` (typecheck, tests, build) on Node 24 for every pull request to `augmented` and every push to it (`check`). A second check (`changelog`) fails a pull request that does not change `CHANGELOG.md`, unless it carries the `no-changelog` label. Both are required to merge into `augmented`, which accepts changes only through pull requests merged with a merge commit; `main` accepts no updates ([#14](https://github.com/louisremi/dsh-superagent-prototype/pull/14), [`2426e11`](https://github.com/louisremi/dsh-superagent-prototype/commit/2426e11)).
