@@ -117,6 +117,8 @@ Threads followed only for context still deliver messages, but do not give the Ti
 
 Sources poll subscribed Threads while a live Ticket subscribes, and for two weeks after the later of the last Trigger and the subscribing Tickets' end. Afterwards, messages arrive only through ordinary intake: GitHub notifications or Feishu live events.
 
+GitHub can deliver a notification well after the comment it announces, when a poll has already moved past that comment. So the comments of a notified Issue or pull request are read from ten minutes before its notification; stable Trigger IDs make the overlap harmless. An Issue or pull request body opened in that window is read only while nothing has changed it since it was opened, because a later edit could come from someone other than its author.
+
 ## Failure and recovery
 
 ### Executor blocked or failed

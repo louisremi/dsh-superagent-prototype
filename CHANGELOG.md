@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Mentions announced by a late GitHub notification:** A comment that mentions the agent was lost when GitHub showed its notification more than about 5 s after the comment and a poll round started in between. The next round's cursor (round start − 5 s) was then already past the comment, and nothing read it again. The comments of a notified Issue or PR are now read from 10 minutes before the notification's `updated_at`; stable Trigger IDs make the overlap a no-op. An Issue or PR body opened in that window is taken in only while nothing has changed it since it was opened (`updated_at` equal to `created_at`), so a mention added by a later edit is still never credited to the author ([#10](https://github.com/louisremi/dsh-superagent-prototype/issues/10), [#11](https://github.com/louisremi/dsh-superagent-prototype/pull/11), [`9cd560d`](https://github.com/louisremi/dsh-superagent-prototype/commit/9cd560d)).
+
 ### Build & Compatibility
 
 - **Pull request checks:** GitHub Actions now run `pnpm check` (typecheck, tests, build) on Node 24 for every pull request to `augmented` and every push to it (`check`). A second check (`changelog`) fails a pull request that does not change `CHANGELOG.md`, unless it carries the `no-changelog` label. Both are required to merge into `augmented`, which accepts changes only through pull requests merged with a merge commit; `main` accepts no updates ([#14](https://github.com/louisremi/dsh-superagent-prototype/pull/14), [`2426e11`](https://github.com/louisremi/dsh-superagent-prototype/commit/2426e11)).
