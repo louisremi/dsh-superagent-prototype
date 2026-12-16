@@ -16,6 +16,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Main Session restricted:** The main Session and the `dsh-superagent-router` preset no longer have shell, job or filesystem tools, and only worker Sessions get `danger-full-access`. Changes to the allowed list, bots, admission table and rules, to `eval.mode`, and persistent prompt saves are accepted only from the panel; tools can still preview prompts. Upgrading: keep the `cordis.patch.yml` from this release, since it changes the router preset ([#9](https://github.com/louisremi/dsh-superagent-prototype/pull/9), [`d15cb8b`](https://github.com/louisremi/dsh-superagent-prototype/commit/d15cb8b)).
 - **Links and trusted origins:** Feishu message links and the panel's links accept only `http(s)` URLs. A bare host in `DSH_SUPERAGENT_TRUSTED_HOSTS` now matches only an `https://` `Origin`. Upgrading: a proxy served over plain HTTP must be listed with an explicit `http://` prefix ([#9](https://github.com/louisremi/dsh-superagent-prototype/pull/9), [`d15cb8b`](https://github.com/louisremi/dsh-superagent-prototype/commit/d15cb8b)).
 
+### Build & Compatibility
+
+- **Pull request checks:** GitHub Actions now run `pnpm check` (typecheck, tests, build) on Node 24 for every pull request to `augmented` and every push to it (`check`). A second check (`changelog`) fails a pull request that does not change `CHANGELOG.md`, unless it carries the `no-changelog` label. Both are required to merge into `augmented`, which accepts changes only through pull requests merged with a merge commit; `main` accepts no updates ([#14](https://github.com/louisremi/dsh-superagent-prototype/pull/14), [`2426e11`](https://github.com/louisremi/dsh-superagent-prototype/commit/2426e11)).
+
 ## [v0.1.0-augmented.4] - 2026-12-15
 
 ### Added
