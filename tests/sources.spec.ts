@@ -915,6 +915,54 @@ describe('github source', () => {
     expect(reads.filter(path => path.includes('/comments'))).toEqual([`issues/12/comments?per_page=100&since=${since}`])
     h.store.close()
   })
+  it('takes in a mention whose notification GitHub delivers after a poll that had already passed the comment', async () => {
+    const h = host()
+    const url = 'https://github.com/acme/widgets/issues/12'
+    // The comment at 22:28:20, a round at 22:28:42, the notification at 22:28:44, read by the round at 22:29:42.
+    const comment: GithubComment = { id: 5, body: '@agent-bot Fix this in a new PR', user: { login: 'alice', type: 'User' },
+      html_url: `${url}#issuecomment-5`, created_at: '2026-12-15T22:28:20Z', updated_at: '2026-12-15T22:28:20Z' }
+    const { routes, reads } = notify(h, [issue(12, { created_at: '2026-12-14T10:00:00Z' })], { 12: [comment] },
+      cursorAt('2026-12-15T22:28:42.000Z'))
+    routes.notifications = [{ ...(routes.notifications as object[])[0]!, updated_at: '2026-12-15T22:28:44Z' }]
+    await pollRound(h)
+    const expected = commentTrigger(comment, { number: 12, isPr: false, url }, 'conversation', 'agent-bot')
+    expect(h.receive.mock.calls.map(([trigger]) => trigger)).toEqual([expected])
+    const from = encodeURIComponent('2026-12-15T22:18:44.000Z')
+    expect(reads.filter(path => path.includes('/comments'))).toEqual([`issues/12/comments?per_page=100&since=${from}`])
+    h.store.close()
+  })
+  it('takes in a late-announced mention on a thread whose own cursor already passed it, once', async () => {
+    const h = host()
+    const comment: GithubComment = { id: 5, body: '@agent-bot take this', user: { login: 'alice', type: 'User' },
+      created_at: '2026-12-15T22:28:20Z', updated_at: '2026-12-15T22:28:20Z' }
+    const { routes } = notify(h, [issue(12, { created_at: '2026-12-14T10:00:00Z' })], { 12: [comment] },
+      cursorAt('2026-12-15T22:28:42.000Z'))
+    h.store.set('github-cursor:12', cursorAt('2026-12-15T22:28:42.000Z'))
+    routes.notifications = [{ ...(routes.notifications as object[])[0]!, updated_at: '2026-12-15T22:28:44Z' }]
+    await pollRound(h)
+    // The next round reads the same window again: the Trigger is the same, so it is kept once.
+    h.store.set('github-since', cursorAt('2026-12-15T22:29:42.000Z'))
+    await pollRound(h)
+    expect(h.receive).toHaveBeenCalledTimes(2)
+    expect(h.store.read.threadTriggers('github:12', 10).map(trigger => trigger.meta.commentId)).toEqual([5])
+    h.store.close()
+  })
+  it('takes in the body of a late-announced Issue only while nothing changed it since it was opened', async () => {
+    const h = host()
+    const opened = { created_at: '2026-12-15T22:28:20Z', body: '@agent-bot please fix the login' }
+    const { routes } = notify(h, [issue(12, { ...opened, updated_at: opened.created_at })], {}, cursorAt('2026-12-15T22:28:42.000Z'))
+    routes.notifications = [{ ...(routes.notifications as object[])[0]!, updated_at: '2026-12-15T22:28:44Z' }]
+    await pollRound(h)
+    expect(h.receive.mock.calls.map(([trigger]) => trigger.id)).toEqual([key('github-issue', '12')])
+    // Changed since it was opened, the body may hold someone else's edit, so it waits for no other read than the cursor's.
+    const other = host()
+    const changed = notify(other, [issue(13, { ...opened, updated_at: '2026-12-15T22:28:40Z' })], {}, cursorAt('2026-12-15T22:28:42.000Z'))
+    changed.routes.notifications = [{ ...(changed.routes.notifications as object[])[0]!, updated_at: '2026-12-15T22:28:44Z' }]
+    await pollRound(other)
+    expect(other.receive).not.toHaveBeenCalled()
+    h.store.close()
+    other.store.close()
+  })
   it('keeps one body Trigger for an Issue that a later poll reads again', async () => {
     const h = host()
     // Opened just before the poll, the Issue is still after the cursor the next poll reads from.

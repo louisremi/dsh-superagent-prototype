@@ -17,10 +17,17 @@ import type { Localized, SourceKind } from './kind.ts'
 import { z } from 'zod'
 
 export { commentTrigger, type GithubComment } from './github-trigger.ts'
-/** A notification of the agent account; `subject.url` is the API address of its Issue or PR. */
+/** A notification of the agent account; `subject.url` is the API address of its Issue or PR, `updated_at` when it last changed. */
 const NotificationSchema = z.looseObject({
   repository: z.looseObject({ full_name: z.string() }), subject: z.looseObject({ url: z.string().nullish() }),
+  updated_at: z.string().nullish(),
 })
+/**
+ * How long before its notification a change on a notified Issue or PR is still read. GitHub can deliver a notification well
+ * after the comment it announces, by which time the notification cursor may have passed the comment; deterministic Trigger IDs
+ * make the overlap a no-op.
+ */
+const NOTIFICATION_LAG_MS = 10 * 60_000
 
 const GithubConfigSchema = GithubAccountsSchema.extend({ pollSeconds: z.number().int().min(60).max(3600).default(60),
   failuresBeforeError: z.number().int().min(1).max(20).default(3),
@@ -157,7 +164,9 @@ interface Round {
 const newRound = (signal?: AbortSignal): Round => ({ started: new Date().toISOString(), signal, pulls: new Map(), read: new Set(),
   failures: [], dropped: [], abandoned: [], tally: { skipped: 0 } })
 const stopped = (ctx: SourceContext, round: Round): boolean => !!round.signal?.aborted || !ctx.config(SOURCE)
-export interface Retry { since: string; pr: boolean; failedAt?: string; attempts?: number }
+/** A notified Issue or PR to read: changes since `since`, and comments (or an untouched body) since the earlier `from`. */
+export interface Retry { since: string; from?: string; pr: boolean; failedAt?: string; attempts?: number }
+const earliest = (...times: string[]): string => new Date(Math.min(...times.map(Date.parse))).toISOString()
 const RETRY_WINDOW_MS = 24 * 3600_000
 /** True when GitHub returns HTTP 410 (Gone); HTTP 404 is retried because it can indicate revoked access to a private repository. */
 const deleted = (error: unknown): boolean => error instanceof CliError && error.code === 410
@@ -323,9 +332,15 @@ async function pollNotifications(ctx: SourceContext, round: Round): Promise<{ co
   for (const notification of notifications.reverse()) {
     if (!sameName(notification.repository.full_name, repository)) continue
     const address = githubAddress(notification.subject.url ?? '', repository)
-    if (!address || address.discussion || items.has(address.number)) continue
+    if (!address || address.discussion) continue
     const { number, pr } = address
-    items.set(number, { since: [state.get(KV.github.cursor(number)) ?? since, since].sort().at(-1)!, pr })
+    const known = items.get(number)
+    const read = known?.since ?? [state.get(KV.github.cursor(number)) ?? since, since].sort().at(-1)!
+    // A comment announced late is older than the cursors, so comments are read from well before the notification.
+    const notified = Date.parse(notification.updated_at ?? '')
+    const lagged = Number.isFinite(notified) ? [new Date(notified - NOTIFICATION_LAG_MS).toISOString()] : []
+    const from = earliest(known?.from ?? read, read, ...lagged)
+    items.set(number, { ...known ?? { pr }, since: read, ...Date.parse(from) < Date.parse(read) ? { from } : {} })
   }
   for (const [number, item] of items) {
     if (stopped(ctx, round)) return { count: notifications.length, interval }
@@ -348,6 +363,11 @@ async function pollNotifications(ctx: SourceContext, round: Round): Promise<{ co
 }
 async function readNotified(ctx: SourceContext, round: Round, number: number, item: Retry): Promise<void> {
   const { since } = item
+  const from = item.from ?? since
+  // A body opened before the cursor but within the lag window is read only while nothing changed it since it was opened:
+  // a later edit may have been made by someone other than its author, who would be the actor.
+  const opened = (created: string | undefined, updated: string | null | undefined) => !!created
+    && (Date.parse(created) >= Date.parse(since) || (Date.parse(created) >= Date.parse(from) && updated === created))
   let isPr = item.pr
   if (!isPr) {
     const issue = await ctx.commands.withSignal(round.signal).api(IssueSchema, `issues/${number}`)
@@ -357,9 +377,8 @@ async function readNotified(ctx: SourceContext, round: Round, number: number, it
       // An Issue opened by someone other than the agent since the cursor brings its body so a mention in it reaches the gate.
       // A mention added by a later edit to the body is not read: only the author can be the actor of the body.
       const { login } = ctx.deployment.github
-      const opened = Date.parse(issue.created_at) >= Date.parse(since) && !sameName(issue.user.login, login)
-      if (opened) await ctx.receive(issueTrigger(issue, login))
-      await intakeComments(ctx, { number, isPr: false, url: issue.html_url }, since, round)
+      if (opened(issue.created_at, issue.updated_at) && !sameName(issue.user.login, login)) await ctx.receive(issueTrigger(issue, login))
+      await intakeComments(ctx, { number, isPr: false, url: issue.html_url }, from, round)
       nameThread(ctx, number, issue.title)
     }
   }
@@ -367,11 +386,11 @@ async function readNotified(ctx: SourceContext, round: Round, number: number, it
     const pr = await pull(ctx, round, number)
     // Emit a PR description trigger for PRs opened since the cursor; its ID is the same as the one produced by the repository PR stream.
     const { login } = ctx.deployment.github
-    if (pr.created_at && Date.parse(pr.created_at) >= Date.parse(since) && !sameName(pr.user.login, login)) {
-      const opened = { number, title: pr.title ?? '', body: pr.body, user: pr.user, created_at: pr.created_at, html_url: pr.html_url }
-      await ctx.receive(pullTrigger(opened, login))
+    if (pr.created_at && opened(pr.created_at, pr.updated_at) && !sameName(pr.user.login, login)) {
+      const body = { number, title: pr.title ?? '', body: pr.body, user: pr.user, created_at: pr.created_at, html_url: pr.html_url }
+      await ctx.receive(pullTrigger(body, login))
     }
-    await intakeComments(ctx, { number, isPr: true, url: pr.html_url, prAuthor: pr.user.login }, since, round)
+    await intakeComments(ctx, { number, isPr: true, url: pr.html_url, prAuthor: pr.user.login }, from, round)
     if (pr.title) nameThread(ctx, number, pr.title)
   }
   ctx.state.set(KV.github.cursor(number), cursorAt(round.started))
