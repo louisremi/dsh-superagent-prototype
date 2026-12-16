@@ -20,11 +20,11 @@ afterEach(() => {
 })
 
 describe('defaultPrepareCommand', () => {
-  it('uses the dshsf/ branch prefix instead of agent/ to avoid ref collisions', () => {
-    expect(DEFAULT_BRANCH_PREFIX).toBe('dshsf')
+  it('uses the superagent/ branch prefix instead of agent/ to avoid ref collisions', () => {
+    expect(DEFAULT_BRANCH_PREFIX).toBe('superagent')
     const cmd = defaultPrepareCommand('/workspace/widgets')
-    expect(cmd).toContain('worktree add -b "dshsf/$DSH_SUPERAGENT_NAME"')
-    expect(cmd).not.toContain('agent/$DSH_SUPERAGENT_NAME')
+    expect(cmd).toContain('worktree add -b "superagent/$DSH_SUPERAGENT_NAME"')
+    expect(cmd).not.toContain('"agent/$DSH_SUPERAGENT_NAME"')
   })
 })
 

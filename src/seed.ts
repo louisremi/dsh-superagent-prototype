@@ -113,7 +113,7 @@ export interface SeedPlan {
 const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`
 
 /** Default git branch prefix for ticket worktrees; kept specific to avoid directory/file ref conflicts with repos that already have an `agent` branch. */
-export const DEFAULT_BRANCH_PREFIX = 'dshsf'
+export const DEFAULT_BRANCH_PREFIX = 'superagent'
 
 /** Build the standard per-ticket worktree prepare command against a local repository clone. */
 export function defaultPrepareCommand(repoDir: string): string {
