@@ -356,10 +356,12 @@ describe('github source', () => {
     }
   })
   it('matches a branch to a ticket by its short name as the last path segment', () => {
+    expect(ticketBranch({ execution: execution('fix-title-1a2b3c') }, 'dshsf/fix-title-1a2b3c')).toBe(true)
     expect(ticketBranch({ execution: execution('fix-title-1a2b3c') }, 'agent/fix-title-1a2b3c')).toBe(true)
     expect(ticketBranch({ execution: execution('fix-title-1a2b3c') }, 'fix-title-1a2b3c')).toBe(true)
+    expect(ticketBranch({ execution: execution('fix-title-1a2b3c') }, 'dshsf/fix-title-1a2b3c-2')).toBe(false)
     expect(ticketBranch({ execution: execution('fix-title-1a2b3c') }, 'agent/fix-title-1a2b3c-2')).toBe(false)
-    expect(ticketBranch({}, 'agent/x')).toBe(false)
+    expect(ticketBranch({}, 'dshsf/x')).toBe(false)
   })
   it('describes CI as one fact: failed checks first, then unfinished ones, otherwise passed', () => {
     const counts = ciCounts({ head: 'abc', checks: [{ name: 'e2e', status: 'completed', conclusion: 'failure' }, { name: 'lint', status: 'in_progress', conclusion: null }, { name: 'docs', status: 'completed', conclusion: 'skipped' }], statuses: [{ context: 'deploy', state: 'error' }, { context: 'preview', state: 'pending' }] })
