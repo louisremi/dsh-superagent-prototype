@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Prompts } from '../src/app/prompts.ts'
 import { Store } from '../src/app/store.ts'
 import { seedForkRules } from '../src/fork-rules.ts'
-import { DEFAULT_GITHUB_CLI, DEFAULT_TICKET_ROOT_NAME, defaultPrepareCommand, parseRoleModel, resolveSeedPlan, writeSeedDatabase } from '../src/seed.ts'
+import { DEFAULT_BRANCH_PREFIX, DEFAULT_GITHUB_CLI, DEFAULT_TICKET_ROOT_NAME, defaultPrepareCommand, parseRoleModel, resolveSeedPlan, writeSeedDatabase } from '../src/seed.ts'
 
 const dirs: string[] = []
 function tempDir(): string {
@@ -17,6 +17,15 @@ function tempDir(): string {
 }
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+describe('defaultPrepareCommand', () => {
+  it('uses the superagent/ branch prefix instead of agent/ to avoid ref collisions', () => {
+    expect(DEFAULT_BRANCH_PREFIX).toBe('superagent')
+    const cmd = defaultPrepareCommand('/workspace/widgets')
+    expect(cmd).toContain('worktree add -b "superagent/$DSH_SUPERAGENT_NAME"')
+    expect(cmd).not.toContain('"agent/$DSH_SUPERAGENT_NAME"')
+  })
 })
 
 describe('parseRoleModel', () => {

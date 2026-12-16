@@ -112,12 +112,15 @@ export interface SeedPlan {
 
 const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`
 
+/** Default git branch prefix for ticket worktrees; kept specific to avoid directory/file ref conflicts with repos that already have an `agent` branch. */
+export const DEFAULT_BRANCH_PREFIX = 'superagent'
+
 /** Build the standard per-ticket worktree prepare command against a local repository clone. */
 export function defaultPrepareCommand(repoDir: string): string {
   const dir = shellQuote(repoDir)
   return [
     `git -C ${dir} fetch --no-tags "https://github.com/$DSH_SUPERAGENT_GITHUB_REPOSITORY.git" "\${DSH_SUPERAGENT_GITHUB_PR_HEAD:-HEAD}:refs/dsh-superagent/$DSH_SUPERAGENT_TICKET" &&`,
-    `git -C ${dir} worktree add -b "agent/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" "refs/dsh-superagent/$DSH_SUPERAGENT_TICKET"`,
+    `git -C ${dir} worktree add -b "${DEFAULT_BRANCH_PREFIX}/$DSH_SUPERAGENT_NAME" "$DSH_SUPERAGENT_DIR" "refs/dsh-superagent/$DSH_SUPERAGENT_TICKET"`,
   ].join('\n')
 }
 
