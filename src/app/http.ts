@@ -74,6 +74,7 @@ function json(res: ServerResponse, status: number, value: unknown): void {
 }
 /**
  * Hosts a reverse proxy (for example tsdproxy) presents for this panel, from `DSH_SUPERAGENT_TRUSTED_HOSTS`, comma-separated.
+ * Bare hostnames accept `https://` `Origin` headers only; prefix an entry with `http://` to explicitly allow a plain-HTTP proxy origin.
  * DSH's own Host/Origin fence and login cookie still apply to these requests; this only lets the panel's API answer them.
  */
 export function trustedHosts(value = process.env.DSH_SUPERAGENT_TRUSTED_HOSTS): string[] {
@@ -93,8 +94,13 @@ export function sameOrigin(req: Pick<IncomingMessage, 'headers'>, port: number, 
   const origin = req.headers.origin
   const loopback = published === undefined ? [port] : [port, published]
   if (loopback.some(value => host === `127.0.0.1:${value}` || host === `localhost:${value}`)) return origin === undefined || origin === `http://${host}`
-  if (!trusted.includes(host.toLowerCase())) return false
-  return origin === undefined || origin.toLowerCase() === `https://${host.toLowerCase()}` || origin.toLowerCase() === `http://${host.toLowerCase()}`
+  const lower = host.toLowerCase()
+  const httpsTrusted = trusted.includes(lower) || trusted.includes(`https://${lower}`)
+  const httpTrusted = trusted.includes(`http://${lower}`)
+  if (!httpsTrusted && !httpTrusted) return false
+  if (origin === undefined) return true
+  const originLower = origin.toLowerCase()
+  return (httpsTrusted && originLower === `https://${lower}`) || (httpTrusted && originLower === `http://${lower}`)
 }
 /** Maps errors to HTTP status codes and structured payloads that the panel localizes in the interface language. */
 function failure(error: unknown): [number, Record<string, unknown>] {

@@ -200,6 +200,7 @@ export class Prompts {
       skills: Object.fromEntries(this.skills(config)), scope: 'Team sections, skills, and overrides of built-in parts, which follow their built-in text until overridden. Workers additionally inherit the host prompt and repository AGENTS.md. Prompt text changes what the agents are told, not what dsh-superagent allows: tool permissions, the gate and account wrappers stay.' }
   }
   save(value: unknown, baseRevision: number, source: SettingsOrigin): PromptVersion {
+    if (source !== 'panel') throw new UserError('panelOnlyPrompts')
     const config = this.validate(value)
     return this.store.atomic(() => {
       const previous = this.current()

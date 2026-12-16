@@ -212,12 +212,19 @@ export function settingsPolicy(settings: Settings, sources: SourceScope): Policy
       const basis = { ...recorded, via: 'admission' as const, cell, ...trigger.addressed ? { addressed: trigger.addressed } : {} }
       // Check explicit admission cells before thread follow-ups so a thread's tickets never weaken an explicit request to a follow-up.
       if (admission === 'explicit') return { admissible: true, strength: 'explicit', basis }
-      // Direct-message threads belong to one sender (no follow-up for others), and inferred follow-ups require an accept mode other than off (when off, the table decides).
-      if (!(trigger.addressed === 'direct' && !allowed) && (allowed || mode !== 'off') && participating(thread, tickets)) {
-        return { admissible: true, strength: allowed ? 'explicit' : 'inferred', basis: { ...recorded, via: 'followup' } }
+      // Allowed senders following up on a thread that already has tickets receive explicit strength; unlisted senders are governed by the admission table.
+      if (allowed && participating(thread, tickets)) {
+        return { admissible: true, strength: 'explicit', basis: { ...recorded, via: 'followup' } }
       }
       if (admission === 'inferred' && mode !== 'off') return { admissible: true, strength: 'inferred', basis: { ...basis, observation: { mode } } }
       return { admissible: false, reason: !allowed ? 'not_a_member' : receivable && admission === 'ignore' ? 'admission_ignored' : 'no_mention' }
+    },
+    canFollowUp(trigger: Trigger): boolean {
+      if (!trigger.human) return false
+      if (allowedSender(settings, trigger.actor)) return true
+      if (!trigger.addressed) return false
+      const scope = listened(sources, trigger.source, trigger.meta)
+      return scope.listened && admissionOf(settings, trigger.source, scope.row, 'unlistedAddressed') === 'explicit'
     },
     admitsInferred: rules => mode === 'auto' && rules.length > 0 && rules.every(id => settings.policy.rules.some(rule => rule.enabled && rule.id === id)),
     revalidate(mandate: Mandate) {
@@ -227,8 +234,8 @@ export function settingsPolicy(settings: Settings, sources: SourceScope): Policy
       const current = source && basis.scope ? listened(sources, source, basis.scope) : undefined
       if (current && !current.listened) return false
       const rulesOn = (rules: string[] | undefined) => (rules ?? []).every(id => settings.policy.rules.some(rule => rule.enabled && rule.id === id))
-      // Explicit follow-ups remain valid; inferred follow-ups require auto mode and enabled matched rules.
-      if (basis.via === 'followup') return mandate.strength === 'explicit' || (mode === 'auto' && rulesOn(basis.rules))
+      // Explicit follow-ups require the sender to remain allowed; inferred follow-ups require auto mode and enabled matched rules.
+      if (basis.via === 'followup') return mandate.strength === 'explicit' ? !!allowedSender(settings, mandate.actor) : mode === 'auto' && rulesOn(basis.rules)
       // A bot's candidate holds only while the bot remains on its Source's bot list and passes the observation checks below.
       if (basis.via === 'bot' && !listedBot(settings, mandate.actor)) return false
       // An admission-table Mandate holds while the sender's current cell still grants at least the original strength.

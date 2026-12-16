@@ -6,6 +6,8 @@ import { ApiError, caller, usePoll } from '../src/client/api.ts'
 import { apply } from '../src/client/index.tsx'
 import { zh } from '../src/client/locales.ts'
 import { SettingsSchema } from '../src/policy.ts'
+import { safeHttpUrl } from '../src/client/markdown.ts'
+import { ActionLink, ExternalLink } from '../src/client/widgets.tsx'
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -142,4 +144,28 @@ it('tells a dsh-superagent that does not answer from a record it does not have, 
     status: 400, missing: false, unreachable: false })
   expect(await failure(async () => Response.json({ error: 'Unknown ticket', code: 'unknownTicket' }, { status: 404 }))).toEqual({
     message: 'user unknownTicket', status: 404, missing: true, unreachable: false })
+})
+
+it('blocks non-http(s) URL schemes in safeHttpUrl, ExternalLink, and ActionLink', async () => {
+  expect(safeHttpUrl('https://github.com/acme/widgets')).toBe('https://github.com/acme/widgets')
+  expect(safeHttpUrl('HTTP://example.com')).toBe('HTTP://example.com')
+  for (const bad of ['javascript:alert(1)', 'JAVASCRIPT:alert(1)', 'data:text/html,hi', 'vbscript:msgbox(1)', '/relative', '']) {
+    expect(safeHttpUrl(bad), bad).toBeUndefined()
+  }
+  const container = document.createElement('div'); document.body.append(container)
+  const root = createRoot(container)
+  await act(async () => {
+    root.render(<>
+      <ExternalLink href="https://example.com/ok">Safe external</ExternalLink>
+      <ExternalLink href="javascript:alert(1)">Unsafe external</ExternalLink>
+      <ActionLink href="https://example.com/action">Safe action</ActionLink>
+      <ActionLink href="javascript:alert(1)">Unsafe action</ActionLink>
+    </>)
+  })
+  const anchors = [...container.querySelectorAll('a')].map(a => [a.getAttribute('href'), a.textContent])
+  expect(anchors).toEqual([['https://example.com/ok', 'Safe external'], ['https://example.com/action', 'Safe action']])
+  expect(container.textContent).toContain('Unsafe external')
+  expect(container.textContent).not.toContain('Unsafe action')
+  await act(async () => { root.unmount() })
+  container.remove()
 })

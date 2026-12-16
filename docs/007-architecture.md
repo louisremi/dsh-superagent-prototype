@@ -505,17 +505,13 @@ The main Session has 14 application tools:
 
 `orchestrator_route` accepts 1–20 decisions in order. Each accept, attach, stop or ignore runs as a separate Engine command. It also permits ignoring an inferred candidate directly from its card. `orchestrator_ticket_note` sends a fact as context, not authority.
 
-Settings saves select `policy`, `eval`, `executor`, `pause`, or `source`; the last also names its Source id. A prompt save with `preview: true` composes text without saving.
+Settings saves select `policy`, `eval`, `executor`, `pause`, or `source`; the last also names its Source id. Non-panel callers (such as main-Session tool calls) cannot modify authorization policy (`policy`), the accept mode (`eval.mode`), the execution environment, setup account fields, or prompt configurations; `orchestrator_prompts_save` remains available with `preview: true` to compose text without saving.
 
-The main Session also has DeepSeek Harness's `skill`, `bash`, `read`, `read_image`, `job_output`, `job_list` and `job_kill`. Avoiding code reads is a prompt rule, not a tool restriction.
+The main Session keeps only DeepSeek Harness's `skill` tool alongside its `orchestrator_*` tools: shell (`bash`/`pwsh`), job, and filesystem tools are excluded both from `dsh-superagent-router` and via `tools.restrict`, and `danger-full-access` is only granted to worker sessions.
 
-### Presets and wait limits
+### Presets
 
-New main Sessions use `dsh-superagent-router` (`ROUTER_PRESET`). Shell commands and job waits return after 5 seconds. If the Web UI selects another preset before the first turn, `Sessions` restores this preset, or `WORKER_PRESET` for a worker.
-
-The `noWait` guard in `src/app/sessions.ts` refuses main-Session shell commands that invoke `sleep` at a command position, shell `timeoutMs` above 30 seconds, and `job_output` waits above 5 seconds. Reports and job results arrive automatically, so waiting only delays incoming candidates.
-
-Existing main Sessions on `standard` also need explicit timeouts for foreground commands and job waits; otherwise that preset's defaults hold the step for 60 and 30 seconds respectively. The host determines the current preset through `presetForSession`, falls back to the Session projection or header, and assumes `standard` if it cannot read the value.
+New main Sessions use `dsh-superagent-router` (`ROUTER_PRESET`), which omits shell, job, and filesystem plugins. If the Web UI selects another preset before the first turn, `Sessions` restores this preset, or `WORKER_PRESET` for a worker. Existing main Sessions created under `standard` still have their inherited tools restricted to `skill` by `Sessions.decorate`.
 
 ### Executor tools
 

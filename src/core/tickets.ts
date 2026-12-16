@@ -110,7 +110,9 @@ export class Tickets extends EnginePart {
     this.leftToWorkers(trigger)
     const current = this.require(ticketId)
     if (current.ended?.by === 'human') throw new UserError('ticketStopped')
-    if (!liveTicket(current) && !this.policy().revalidate(current.mandate)) throw new UserError('mandateRevoked')
+    const policy = this.policy()
+    if (!liveTicket(current) && !policy.revalidate(current.mandate)) throw new UserError('mandateRevoked')
+    if (trigger.human && !policy.canFollowUp(trigger)) throw new UserError('senderNotAllowed')
     return trigger
   }
   /**
@@ -255,9 +257,26 @@ export class Tickets extends EnginePart {
     const policy = this.policy()
     if (policy.paused) return
     if (!policy.revalidate(ticket.mandate)) { this.refuse(ticket); return }
-    // Only a human's message resumes an ended ticket; bot/CI triggers wait alongside inputs from before the ticket ended.
-    const first = ticket.undelivered.map(id => ticket.inputs.find(input => input.id === id)).find(input => input?.kind === 'trigger' && input.human)
-    if (first?.kind !== 'trigger') return
+    // Only an authorized human's message resumes an ended ticket; bot/CI triggers wait alongside inputs from before the ticket ended.
+    const humanInputs = ticket.undelivered.map(id => ticket.inputs.find(input => input.id === id))
+      .filter((input): input is Extract<TicketInput, { kind: 'trigger' }> => input?.kind === 'trigger' && !!input.human)
+    if (!humanInputs.length) return
+    const allowed: Extract<TicketInput, { kind: 'trigger' }>[] = []
+    const denied: Extract<TicketInput, { kind: 'trigger' }>[] = []
+    for (const input of humanInputs) {
+      const trigger = this.repo.triggers.get(input.triggerId)
+      if (trigger && policy.canFollowUp(trigger)) allowed.push(input)
+      else denied.push(input)
+    }
+    const first = allowed[0]
+    if (!first) { this.refuse(ticket); return }
+    if (denied.length) {
+      const deniedIds = denied.map(input => input.id)
+      const waiting = this.triggersOf(ticket, deniedIds), left = this.untaken(ticket, deniedIds)
+      ticket.undelivered = ticket.undelivered.filter(id => !deniedIds.includes(id))
+      this.repo.tickets.save(ticket)
+      this.letGo(ticket.id, waiting, left)
+    }
     const at = this.now()
     delete ticket.ended; ticket.updatedAt = at
     const assignment = this.newAssignment(ticket)

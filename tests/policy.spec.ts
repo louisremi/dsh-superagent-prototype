@@ -95,11 +95,12 @@ describe('gate', () => {
     expect(anyoneAllowed(base)).toBe(true)
     expect(anyoneAllowed(SettingsSchema.parse({}))).toBe(false)
   })
-  it('assesses follow-ups on Threads with Tickets, explicit from an allowed sender and inferred from anyone else', () => {
+  it('assesses follow-ups on Threads with Tickets as explicit from an allowed sender, and leaves unlisted senders to the admission table', () => {
     const quiet = { meta: { chatId: CHAT, direct: false, mentioned: false } }
-    expect(policy.gate(unaddressed({ ...quiet, actor: { source: 'feishu', id: 'ou_guest' } }), thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'followup' } })
+    expect(policy.gate(unaddressed({ ...quiet, actor: { source: 'feishu', id: 'ou_guest' } }), thread(['ticket']), [])).toEqual({ admissible: false, reason: 'not_a_member' })
     expect(policy.gate(unaddressed(quiet), thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'explicit', basis: { via: 'followup', sender: 'Alice' } })
-    expect(policy.gate(github('someone'), thread(), [ticket])).toMatchObject({ admissible: true, strength: 'inferred' })
+    expect(policy.gate(github('someone'), thread(), [ticket])).toEqual({ admissible: false, reason: 'not_a_member' })
+    expect(policy.gate(github('alice'), thread(), [ticket])).toMatchObject({ admissible: true, strength: 'explicit', basis: { via: 'followup', sender: 'Alice' } })
     // A Thread a ticket follows only for context lends no follow-up: the admission table decides, as on any Thread.
     const context = { ...thread(['ticket']), context: ['ticket'] }
     expect(policy.gate(unaddressed(quiet), context, [ticket])).toMatchObject({ admissible: false })
@@ -165,21 +166,30 @@ describe('admission table', () => {
       .toEqual({ admissible: false, reason: 'not_a_member' })
     expect(off.gate(unaddressed(quiet), thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'explicit', basis: { via: 'followup' } })
   })
-  it('makes an explicit request of an unlisted sender\'s message whose cell is explicit, also on a Thread with Tickets, in every mode', () => {
+  it('makes an explicit request of an unlisted sender\'s message whose cell is explicit, also on a Thread with Tickets, and refuses unlisted senders when their cell is ignore', () => {
     for (const mode of ['auto', 'observe', 'off'] as const) {
       const open = setup(withTable({ [CHAT]: { unlistedAddressed: 'explicit' } }, {}, mode))
       expect(open.policy.gate(inChat(CHAT, STRANGER), thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'explicit',
         basis: { via: 'admission', cell: 'unlistedAddressed' } })
-      // A cell that is not explicit leaves the follow-up inferred, while Eval is on.
+      expect(open.policy.canFollowUp(inChat(CHAT, STRANGER))).toBe(true)
+      // When the cell is ignore, an unlisted sender is not admitted even on a Thread with Tickets in auto mode.
       const strict = setup(withTable({ [CHAT]: { unlistedAddressed: 'ignore' } }, {}, mode))
-      expect(strict.policy.gate(inChat(CHAT, STRANGER), thread(['ticket']), [])).toMatchObject(mode === 'off'
-        ? { admissible: false } : { admissible: true, strength: 'inferred', basis: { via: 'followup' } })
+      expect(strict.policy.gate(inChat(CHAT, STRANGER), thread(['ticket']), [])).toEqual({ admissible: false, reason: 'not_a_member' })
+      expect(strict.policy.canFollowUp(inChat(CHAT, STRANGER))).toBe(false)
+      // Opting into unlistedAddressed: 'inferred' admits them through the table (when mode !== 'off'), not as a direct follow-up.
+      const inferred = setup(withTable({ [CHAT]: { unlistedAddressed: 'inferred' } }, {}, mode))
+      expect(inferred.policy.gate(inChat(CHAT, STRANGER), thread(['ticket']), [])).toMatchObject(mode === 'off'
+        ? { admissible: false } : { admissible: true, strength: 'inferred', basis: { via: 'admission', cell: 'unlistedAddressed' } })
+      expect(inferred.policy.canFollowUp(inChat(CHAT, STRANGER))).toBe(false)
     }
   })
-  it('keeps follow-ups on a Thread with Tickets outside the table', () => {
+  it('keeps allowed senders\' follow-ups on a Thread with Tickets outside the table, while unlisted senders follow the table', () => {
     const strict = setup(withTable({ [OBSERVED]: { listedUnaddressed: 'ignore', unlistedUnaddressed: 'ignore' } }))
     expect(strict.policy.gate(inChat(OBSERVED, MEMBER, false), thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'explicit', basis: { via: 'followup' } })
-    expect(strict.policy.gate(inChat(OBSERVED, STRANGER, false), thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'inferred', basis: { via: 'followup' } })
+    expect(strict.policy.gate(inChat(OBSERVED, STRANGER, false), thread(['ticket']), [])).toEqual({ admissible: false, reason: 'not_a_member' })
+    const optIn = setup(withTable({ [OBSERVED]: { unlistedUnaddressed: 'inferred' } }))
+    expect(optIn.policy.gate(inChat(OBSERVED, STRANGER, false), thread(['ticket']), [])).toMatchObject({ admissible: true, strength: 'inferred',
+      basis: { via: 'admission', cell: 'unlistedUnaddressed' } })
   })
   it('invalidates a Mandate once its cell gives less than the strength it was accepted with, and keeps it while the cell holds', () => {
     const open = withTable({ [CHAT]: { unlistedAddressed: 'explicit' } })
@@ -250,7 +260,20 @@ describe('revalidate and version', () => {
     expect(policy.revalidate(inferred)).toBe(true)
     expect(setup({ ...base, eval: { ...base.eval, mode: 'observe' } }).policy.revalidate(inferred)).toBe(false)
     expect(setup({ ...base, policy: { ...base.policy, rules: base.policy.rules.map(rule => ({ ...rule, enabled: rule.id !== 'copy' })) } }).policy.revalidate(inferred)).toBe(false)
-    expect(setup(nobody).policy.revalidate({ ...mandate, basis: { via: 'followup' } })).toBe(true)
+    // Explicit follow-up mandates require the sender to remain allowed, and pinning login:id invalidates unpinned/mismatched follow-ups.
+    expect(policy.revalidate({ ...mandate, basis: { via: 'followup' } })).toBe(true)
+    expect(setup(nobody).policy.revalidate({ ...mandate, basis: { via: 'followup' } })).toBe(false)
+    const pinned = { ...base, policy: { ...base.policy, sources: { ...base.policy.sources, github: { allowed: [{ id: 'Alice:123' }], admission: {} } } } }
+    const ghFollowup = { strength: 'explicit' as const, policyVersion: 'v', basis: { via: 'followup' as const, source: 'github' }, actor: { source: 'github', id: 'alice' }, scope: '' }
+    expect(setup(pinned).policy.revalidate(ghFollowup)).toBe(false)
+    expect(setup(pinned).policy.revalidate({ ...ghFollowup, actor: { source: 'github', id: 'alice', uid: '999' } })).toBe(false)
+    expect(setup(pinned).policy.revalidate({ ...ghFollowup, actor: { source: 'github', id: 'alice', uid: '123' } })).toBe(true)
+    // canFollowUp enforces login:id pinning and rejects bots and unlisted senders.
+    const pinnedPolicy = setup(pinned).policy
+    expect(pinnedPolicy.canFollowUp(githubUid('alice', '123'))).toBe(true)
+    expect(pinnedPolicy.canFollowUp(githubUid('alice', '999'))).toBe(false)
+    expect(pinnedPolicy.canFollowUp(githubUid('alice'))).toBe(false)
+    expect(pinnedPolicy.canFollowUp({ ...githubUid('alice', '123'), human: false })).toBe(false)
   })
   it('changes the Policy version for rules, accept mode and the Sources\' parts, not for pause, concurrency, models or Source configuration', () => {
     const version = setup().version
@@ -415,9 +438,13 @@ describe('policy effects', () => {
     expect(settingsPolicy(mode('auto'), scope()).revalidate(followup.mandate)).toBe(true)
     for (const settings of [mode('observe'), mode('off'), disabled]) expect(settingsPolicy(settings, scope()).revalidate(followup.mandate)).toBe(false)
     expect(policyEffects([followup], mode('auto'), mode('observe'), scope).get('t5')).toEqual({ proactive: false })
-    // An explicit follow-up holds whatever the mode.
+    // An explicit follow-up holds whatever the mode, as long as its sender stays allowed.
     const explicitFollowup = ticket('t6', { ...followup.mandate, strength: 'explicit', actor: { source: 'feishu', id: 'ou_alice' } })
     expect(settingsPolicy(mode('off'), scope()).revalidate(explicitFollowup.mandate)).toBe(true)
+    const removed = { ...base, policy: { ...base.policy, sources: { feishu: { allowed: [], admission: {} } } } }
+    expect(settingsPolicy(removed, scope()).revalidate(explicitFollowup.mandate)).toBe(false)
+    expect(policyEffects([explicitFollowup], base, removed, scope).get('t6'))
+      .toEqual({ requesterAllowed: false, requester: { source: 'feishu', id: 'ou_alice' } })
   })
   it('revokes an inferred ticket whose cell weakens or whose candidates no longer become work, and reports a deleted rule disabled', () => {
     const chat = 'oc_1111111111111111111111111111'

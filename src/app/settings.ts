@@ -36,8 +36,20 @@ const BLOCKS: Record<'policy' | 'eval' | 'executor' | 'source', Block> = {
       return { ...policy, sources: sources.validatePolicy(policy.sources) }
     },
     merge: (settings, value) => ({ ...settings, policy: value as SettingsValue['policy'] }),
+    // Only the management panel may change authorization policy (rules, allowed lists, bots, admission tables);
+    // trusted source policy sync (`origin === 'sync'`) may only refresh source policy sections, never rules.
+    guard: (current, candidate, origin) => {
+      if (origin === 'panel') return
+      if (origin === 'sync' && JSON.stringify(current.policy.rules) === JSON.stringify(candidate.policy.rules)) return
+      if (JSON.stringify(current.policy) !== JSON.stringify(candidate.policy)) throw new UserError('panelOnlyPolicy')
+    },
   },
-  eval: { parse: value => EvalConfigSchema.parse(value), merge: (settings, value) => ({ ...settings, eval: value as SettingsValue['eval'] }) },
+  eval: {
+    parse: value => EvalConfigSchema.parse(value),
+    merge: (settings, value) => ({ ...settings, eval: value as SettingsValue['eval'] }),
+    // Only the management panel may change the accept mode (`off` / `observe` / `auto`).
+    guard: (current, candidate, origin) => { if (origin !== 'panel' && current.eval.mode !== candidate.eval.mode) throw new UserError('panelOnlyEvalMode') },
+  },
   executor: {
     parse: value => ExecutorConfigSchema.parse(value),
     merge: (settings, value) => ({ ...settings, executor: value as SettingsValue['executor'] }),
@@ -140,7 +152,7 @@ export class Settings {
    * Validates and saves one settings block against its `revision`; a no-op save records no new revision, a changed policy
    * version notifies affected open tickets, and changing a setup-read field (`SETUP_FIELDS`, such as an account CLI) or any
    * change saved while waiting for setup (`!this.host.setup.configured()`) restarts `dsh-superagent` so setup runs again.
-   * @param origin - Caller origin; restricts execution-environment and account-CLI changes to `'panel'` (a guardrail against prompt-injected tool calls, not an OS security boundary, since agents run shell commands; `origin` has no default so no caller receives panel privileges implicitly).
+   * @param origin - Caller origin; restricts authorization policy, accept mode, execution-environment, and account-CLI changes to `'panel'` (except `'sync'` refreshing synced source allowed lists) as a guardrail against prompt-injected tool calls; `origin` has no default so no caller receives panel privileges implicitly.
    * @returns Save outcome with the block's current `revision`, whether `policy_changed`, whether `restarting`, and `context_delivery` status (`'injected'` or `'pending'`).
    * @throws SettingsConflict when `block`'s revision changed before or during validation checks.
    * @throws UserError | z.ZodError when `block` is unknown, the source is not installed, `value` is invalid (such as an `executor` block carrying `paused`, which only `pause` sets), a non-panel `origin` changes panel-only fields, or a role-model or account check fails.

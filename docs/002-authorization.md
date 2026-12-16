@@ -17,9 +17,9 @@ The Source records whether a message addresses the agent: `mention` for a mentio
 
 ### Subscriptions: continuing existing work
 
-Every message on a subscribed Thread reaches its subscribed Tickets as context, including messages from bots and CI. This delivery bypasses the gate and grants no new authority. Each Ticket remains limited by its Mandate.
+Messages from bots, CI, and authorized people on a subscribed Thread reach its subscribed live Tickets. Unlisted human comments do not steer live Tickets or resume ended Tickets unless the Policy explicitly admits them (an allowed sender matching any pinned `login:id`, or an explicit unlisted-addressed cell in the admission table). Every delivered Trigger includes `allowed` (and `uid` when available) so workers can verify sender authorization. Each Ticket remains limited by its Mandate.
 
-A person's message on a Ticket's own Thread belongs to that Ticket's Executor to decide. The same applies when the main Session attaches a message to a Ticket. While an Executor owns the message, it takes no Eval and gets no Decision. Each Executor either handles the request within its Ticket's scope or hands it back for routing elsewhere.
+An authorized person's message on a Ticket's own Thread belongs to that Ticket's Executor to decide. The same applies when the main Session attaches an authorized message to a Ticket. While an Executor owns the message, it takes no Eval and gets no Decision. Each Executor either handles the request within its Ticket's scope or hands it back for routing elsewhere.
 
 Ownership continues while the Ticket is live, even if a person removes its Subscription. It also covers an ended Ticket that was not stopped by a person and has the message waiting to resume it.
 
@@ -48,10 +48,10 @@ Human messages that reach no Ticket, including Threads whose Tickets were stoppe
 | Strength | Cases |
 | --- | --- |
 | explicit | A person on the list addresses the agent, or follows up on a Thread that already has a Ticket; a cell of the admission table set to explicit request |
-| inferred | A person not on the list follows up on a Thread with a Ticket, unless their cell of the admission table is explicit; a cell of the admission table set to inferred candidate; a message of a bot on the Source's bot list that addresses the agent or arrives where the Source receives every message |
-| not admitted | Any other bot's message, everything the admission table ignores, and every inferred case while the accept mode is `off` |
+| inferred | A cell of the admission table set to inferred candidate; a message of a bot on the Source's bot list that addresses the agent or arrives where the Source receives every message |
+| not admitted | Any other bot's message, unlisted senders whose admission cell is `ignore` (even on a Thread with Tickets), everything else the admission table ignores, and every inferred case while the accept mode is `off` |
 
-For an unlisted person, an explicit admission cell takes precedence even on a Thread with Tickets and works in every accept mode. Otherwise their follow-up is inferred and is not admitted in `off` mode. Messages on Threads followed only for context use the admission table instead of follow-up strength.
+For an unlisted person, the admission table governs admission even on a Thread with Tickets: an explicit cell grants explicit strength in every accept mode, an inferred cell grants inferred strength when the accept mode is not `off`, and `ignore` (the default) rejects the message. Messages on Threads followed only for context also use the admission table instead of follow-up strength.
 
 ## Admission
 
@@ -70,7 +70,7 @@ A row has up to three cells. Each cell decides whether a message becomes an expl
 
 Cells for unaddressed messages are available only where the Source receives every message, such as a Feishu chat set to **全部消息** or a GitHub scope with its receive-all switch enabled. A CI result has no sender, so its row offers only the last cell. Bot messages use the bot list instead of these cells.
 
-Setting the unlisted-addressed cell to explicit lets anyone in that scope request work by mentioning the agent. This can be useful for a dedicated support chat. Inferred candidates still depend on the accept mode. Follow-ups normally bypass this table, except that an explicit cell still grants explicit strength.
+Setting the unlisted-addressed cell to explicit lets anyone in that scope request work by mentioning the agent. This can be useful for a dedicated support chat. Inferred candidates still depend on the accept mode. Allowed senders' follow-ups bypass this table with explicit strength, while unlisted senders on a Thread with Tickets remain governed by the table.
 
 The admission table is part of the Policy version. Weakening a cell does not immediately stop open Tickets accepted under it. It can revoke their Mandates when they are revalidated before resuming.
 
@@ -124,15 +124,15 @@ A condition on what the Executor may do with its own result, such as when it may
 
 ## Resume and stop
 
-An ended Ticket keeps its Mandate. A person's message on one of its own Threads can resume the same work without a new Eval or Decision, regardless of who sent it. Bots and CI do not wake ended Tickets. The Executor decides whether the request fits the scope and ends the round if it does not.
+An ended Ticket keeps its Mandate. An authorized person's message (a sender on the allowed list, or an unlisted sender explicitly admitted by the admission table) on one of its own Threads can resume the same work without a new Eval or Decision. Unlisted users without explicit admission, bots, and CI do not wake ended Tickets. The Executor decides whether the request fits the scope and ends the round if it does not.
 
 Only three operations change a Mandate: accept creates it, a person's stop withdraws it, and failed revalidation revokes it. A Ticket stopped by a person stays ended and receives nothing more. Work requested there needs a new accept.
 
 ### Revalidation before resume
 
-The Source must still listen to the original Thread. The remaining checks depend on the Mandate's basis:
+The Source must still listen to the original Thread, and the incoming message's sender must still be authorized to follow up. The remaining checks depend on the Mandate's basis:
 
-- An explicit follow-up Mandate passes.
+- An explicit follow-up Mandate requires the Mandate's original sender to remain on the Source's allowed list (including any pinned `login:id`).
 - An inferred Mandate needs `auto` mode and its matched rules still enabled.
 - A Mandate admitted by a table cell must still receive at least its original strength under today's table and sender membership. Removing a sender from the list can therefore revoke a Mandate accepted through the listed-sender cell.
 - A bot's Mandate requires that bot to remain on the Source's bot list. Inferred table and bot Mandates also need `auto` mode and enabled matched rules.

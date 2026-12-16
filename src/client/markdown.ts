@@ -3,6 +3,9 @@
 export type Inline = { kind: 'text' | 'bold' | 'code'; text: string } | { kind: 'link'; text: string; url: string }
 export type Block = { kind: 'heading' | 'paragraph'; text: string } | { kind: 'list'; ordered: boolean; items: string[] }
 
+/** Returns `url` only when it uses an `http://` or `https://` scheme; returns `undefined` for `javascript:` or other schemes. */
+export const safeHttpUrl = (url: string | undefined): string | undefined => url && /^https?:\/\//i.test(url) ? url : undefined
+
 function shortUrl(url: string): string {
   try {
     const parsed = new URL(url)
