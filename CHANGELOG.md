@@ -6,9 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Contributor instructions (`AGENTS.md`):** Rules for people and coding agents. Changes reach `augmented` only through pull requests, every pull request adds its own entry to this changelog, and every release moves `[Unreleased]` into a dated, tagged version ([#13](https://github.com/louisremi/dsh-superagent-prototype/pull/13), [`ecee204`](https://github.com/louisremi/dsh-superagent-prototype/commit/ecee204)).
+
 ### Fixed
 
 - **Mentions announced by a late GitHub notification:** A comment that mentions the agent was lost when GitHub showed its notification more than about 5 s after the comment and a poll round started in between. The next round's cursor (round start − 5 s) was then already past the comment, and nothing read it again. The comments of a notified Issue or PR are now read from 10 minutes before the notification's `updated_at`; stable Trigger IDs make the overlap a no-op. An Issue or PR body opened in that window is taken in only while nothing has changed it since it was opened (`updated_at` equal to `created_at`), so a mention added by a later edit is still never credited to the author ([#10](https://github.com/louisremi/dsh-superagent-prototype/issues/10), [#11](https://github.com/louisremi/dsh-superagent-prototype/pull/11), [`9cd560d`](https://github.com/louisremi/dsh-superagent-prototype/commit/9cd560d)).
+
+### Security
+
+- **Follow-ups need an allowed sender:** A person's message on a Thread now reaches a live Ticket, resumes an ended Ticket, or attaches to a Ticket only when its sender is on the Source's allowed list (including `login:id` pinning), or when the admission table explicitly admits unlisted senders who address the agent. Unlisted commenters on a Thread with Tickets are governed by the admission table (`ignore` by default) in every accept mode. Explicit follow-up mandates are checked again against the allowed list, so removing or pinning an account revokes them. Bot and CI messages still reach live Tickets as context. Executor messages carry the sender's numeric id and whether the sender is allowed ([#8](https://github.com/louisremi/dsh-superagent-prototype/issues/8), [#9](https://github.com/louisremi/dsh-superagent-prototype/pull/9), [`d15cb8b`](https://github.com/louisremi/dsh-superagent-prototype/commit/d15cb8b)).
+- **Main Session restricted:** The main Session and the `dsh-superagent-router` preset no longer have shell, job or filesystem tools, and only worker Sessions get `danger-full-access`. Changes to the allowed list, bots, admission table and rules, to `eval.mode`, and persistent prompt saves are accepted only from the panel; tools can still preview prompts. Upgrading: keep the `cordis.patch.yml` from this release, since it changes the router preset ([#9](https://github.com/louisremi/dsh-superagent-prototype/pull/9), [`d15cb8b`](https://github.com/louisremi/dsh-superagent-prototype/commit/d15cb8b)).
+- **Links and trusted origins:** Feishu message links and the panel's links accept only `http(s)` URLs. A bare host in `DSH_SUPERAGENT_TRUSTED_HOSTS` now matches only an `https://` `Origin`. Upgrading: a proxy served over plain HTTP must be listed with an explicit `http://` prefix ([#9](https://github.com/louisremi/dsh-superagent-prototype/pull/9), [`d15cb8b`](https://github.com/louisremi/dsh-superagent-prototype/commit/d15cb8b)).
 
 ### Build & Compatibility
 
