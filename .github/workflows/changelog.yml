@@ -1,0 +1,35 @@
+# Every pull request to `augmented` changes CHANGELOG.md (see AGENTS.md), unless it carries the `no-changelog` label.
+name: changelog
+
+on:
+  pull_request:
+    branches: [augmented]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  changelog:
+    name: changelog
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require a CHANGELOG.md entry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SKIP: ${{ contains(github.event.pull_request.labels.*.name, 'no-changelog') }}
+        run: |
+          if [ "$SKIP" = true ]; then
+            echo "The no-changelog label is set: no entry required."
+            exit 0
+          fi
+          if gh pr diff "$PR" --repo "$REPO" --name-only | grep -qx 'CHANGELOG.md'; then
+            echo "CHANGELOG.md is changed."
+            exit 0
+          fi
+          echo "::error file=CHANGELOG.md::Add an entry under [Unreleased] (see AGENTS.md), or label the pull request no-changelog if no user or operator would notice the change."
+          exit 1
