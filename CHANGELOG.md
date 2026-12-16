@@ -6,12 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Changed
+## [v0.1.0-augmented.5] - 2026-12-17
 
-- **Default ticket branch prefix (`superagent/`):** Declarative first-start seeding (`src/seed.ts`, `defaultPrepareCommand`) and the deployment/setup guides now use the `superagent/` branch prefix (`DEFAULT_BRANCH_PREFIX`) instead of `agent/`, avoiding Git `directory file conflict` rejections on repositories that already have a branch named `agent` (louisremi/dsh-software-factory#366). PR-to-ticket matching still keys off the branch's last path segment, so existing `agent/*` branches keep working and existing databases are not changed ([#15](https://github.com/louisremi/dsh-superagent-prototype/pull/15), [`97a6e62`](https://github.com/louisremi/dsh-superagent-prototype/commit/97a6e62)).
 ### Added
 
 - **Contributor instructions (`AGENTS.md`):** Rules for people and coding agents. Changes reach `augmented` only through pull requests, every pull request adds its own entry to this changelog, and every release moves `[Unreleased]` into a dated, tagged version ([#13](https://github.com/louisremi/dsh-superagent-prototype/pull/13), [`ecee204`](https://github.com/louisremi/dsh-superagent-prototype/commit/ecee204)).
+
+### Changed
+
+- **Default ticket branch prefix (`superagent/`):** Declarative first-start seeding (`src/seed.ts`, `defaultPrepareCommand`) and the deployment/setup guides now use the `superagent/` branch prefix (`DEFAULT_BRANCH_PREFIX`) instead of `agent/`, avoiding Git `directory file conflict` rejections on repositories that already have a branch named `agent` (louisremi/dsh-software-factory#366). PR-to-ticket matching still keys off the branch's last path segment, so existing `agent/*` branches keep working and existing databases are not changed ([#15](https://github.com/louisremi/dsh-superagent-prototype/pull/15), [`97a6e62`](https://github.com/louisremi/dsh-superagent-prototype/commit/97a6e62)).
 
 ### Fixed
 
@@ -73,7 +76,8 @@ Initial tagged release of the `augmented` fork, summarizing all changes since up
 - **DSH 0.2.2 and 0.2.3 prerelease support:** Widen `engines.dsh` in `package.json` to `^0.2.1-alpha.2 || ^0.2.2-alpha.2 || ^0.2.3-alpha.1` so the plugin loads without version exemptions on newer DSH prereleases ([`7cad13d`](https://github.com/louisremi/dsh-superagent-prototype/commit/7cad13d)).
 - **Corepack pnpm verification:** Pin `packageManager` in `package.json` to `pnpm@11.7.0` with its `+sha512` integrity hash so Corepack verifies downloads during container builds ([`c4bad78`](https://github.com/louisremi/dsh-superagent-prototype/commit/c4bad78)).
 
-[Unreleased]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.4...augmented
+[Unreleased]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.5...augmented
+[v0.1.0-augmented.5]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.4...v0.1.0-augmented.5
 [v0.1.0-augmented.4]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.3...v0.1.0-augmented.4
 [v0.1.0-augmented.3]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.2...v0.1.0-augmented.3
 [v0.1.0-augmented.2]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.1...v0.1.0-augmented.2
