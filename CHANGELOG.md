@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Build & Compatibility
 
-- **Pull request checks:** GitHub Actions now run `pnpm check` (typecheck, tests, build) on Node 24 for every pull request to `augmented` and every push to it (`check`). A second check (`changelog`) fails a pull request that does not change `CHANGELOG.md`, unless it carries the `no-changelog` label. Both are required to merge into `augmented`, which accepts changes only through pull requests merged with a merge commit; `main` accepts no updates.
+- **Pull request checks:** GitHub Actions now run `pnpm check` (typecheck, tests, build) on Node 24 for every pull request to `augmented` and every push to it (`check`). A second check (`changelog`) fails a pull request that does not change `CHANGELOG.md`, unless it carries the `no-changelog` label. Both are required to merge into `augmented`, which accepts changes only through pull requests merged with a merge commit; `main` accepts no updates ([#14](https://github.com/louisremi/dsh-superagent-prototype/pull/14), [`2426e11`](https://github.com/louisremi/dsh-superagent-prototype/commit/2426e11)).
 
 ## [v0.1.0-augmented.4] - 2026-12-15
 
