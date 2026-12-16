@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- **Contributor instructions (`AGENTS.md`):** Rules for people and coding agents. Changes reach `augmented` only through pull requests, every pull request adds its own entry to this changelog, and every release moves `[Unreleased]` into a dated, tagged version.
+- **Contributor instructions (`AGENTS.md`):** Rules for people and coding agents. Changes reach `augmented` only through pull requests, every pull request adds its own entry to this changelog, and every release moves `[Unreleased]` into a dated, tagged version ([#13](https://github.com/louisremi/dsh-superagent-prototype/pull/13), [`ecee204`](https://github.com/louisremi/dsh-superagent-prototype/commit/ecee204)).
 
 ### Security
 
