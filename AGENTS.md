@@ -15,6 +15,7 @@ These rules apply to everyone who changes this repository, people and coding age
 
   A branch created from `origin/augmented` normally tracks it. With `push.default=upstream`, a plain `git push` then sends your commits to `augmented`, not to your branch.
 - Before you open a pull request, run `pnpm check` (typecheck, tests, build). Name the issue it resolves in the description, for example `Fixes #10`.
+- GitHub enforces these rules. The `augmented` ruleset accepts changes only through pull requests, and refuses force pushes, deletion and merge methods other than a merge commit. That keeps the commits linked in the changelog on `augmented`. A pull request merges only once two checks pass: `check` runs `pnpm check`, and `changelog` requires a change to `CHANGELOG.md`. `main` accepts no updates; to sync it from upstream, the repository owner turns its ruleset off for that push.
 
 ## Changelog on every pull request
 
@@ -30,6 +31,7 @@ Each pull request adds its own entry to [CHANGELOG.md](CHANGELOG.md), in the pul
 
   The pull request number exists only once the pull request is open, so add that link in a commit pushed right after you open it.
 - If pull requests merged earlier are missing an entry, add theirs in a separate pull request. Don't mix them into an unrelated change.
+- A change that no user or operator would notice, such as a test-only change or a CI tweak, can go without an entry. Label its pull request `no-changelog` so the `changelog` check passes.
 
 ## Changelog on every release
 
