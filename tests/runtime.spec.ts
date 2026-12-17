@@ -1524,6 +1524,38 @@ it('refuses an ended ticket\'s worker its tools, and restricts the main Session 
   expect(restricts.get(sessionId)).toEqual([{ allow: ['read', 'read_image', 'grep', 'bash', 'job_output', 'job_list', 'job_kill', 'web_search', 'skill'] }])
 })
 
+it('refuses a worker job_output(wait: true) longer than 5 seconds so it ends its turn instead of busy-polling, while leaving subagents uncapped', async () => {
+  const { ticket, sessionId } = await acceptedTicket()
+  const workerGuard = guards.get(sessionId)!
+  // Waiting beyond the 5 s preset cap returns an actionable message pointing the worker to end its turn.
+  for (const timeout_ms of [5_001, 60_000, 600_000]) {
+    const reason = workerGuard({ name: 'job_output', arguments: { job_id: 'j', wait: true, timeout_ms } })
+    expect(reason).toContain('5 seconds')
+    expect(reason).toContain('end your turn')
+  }
+  // Non-blocking reads, waits at or below the 5 s cap, waits without timeout_ms, and other tools pass.
+  for (const call of [
+    { name: 'job_output', arguments: { job_id: 'j' } },
+    { name: 'job_output', arguments: { job_id: 'j', wait: false, timeout_ms: 600_000 } },
+    { name: 'job_output', arguments: { job_id: 'j', wait: true } },
+    { name: 'job_output', arguments: { job_id: 'j', wait: true, timeout_ms: 5_000 } },
+    { name: 'job_output', arguments: { job_id: 'j', wait: true, timeout_ms: 1_000 } },
+    { name: 'bash', arguments: { command: 'pnpm test', timeoutMs: 60_000 } },
+  ]) expect(workerGuard(call)).toBeUndefined()
+  // A spawned subagent runs under standard (whose jobs are killed on turn end) and is not blocked on long job_output waits.
+  await (controller.create as (options: { sessionId: string }) => Promise<void>)({ sessionId: 'child-wait' })
+  const child = agents.get('child-wait')! as unknown as { session: { header: { parentSession?: string } } }
+  child.session.header = { parentSession: sessionId }
+  await (runtime as unknown as { ctx: Context }).ctx.parallel('agent/created', { agent: child } as never)
+  expect(guards.get('child-wait')!({ name: 'job_output', arguments: { job_id: 'j', wait: true, timeout_ms: 600_000 } })).toBeUndefined()
+  // Once the ticket ends, the ended-ticket denial takes precedence for both worker and subagent.
+  runtime.engine.stopTicket(ticket.id)
+  expect(workerGuard({ name: 'job_output', arguments: { job_id: 'j', wait: true, timeout_ms: 600_000 } }))
+    .toBe('Ticket ended; new work needs a new authorized ticket')
+  expect(guards.get('child-wait')!({ name: 'job_output', arguments: { job_id: 'j', wait: true, timeout_ms: 600_000 } }))
+    .toBe('Ticket ended; new work needs a new authorized ticket')
+})
+
 it('gives an explicit ticket\'s worker a prompt without the limits of an inferred Mandate', async () => {
   const { sessionId } = await acceptedTicket()
   await runtime.idle()

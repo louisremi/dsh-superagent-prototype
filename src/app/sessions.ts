@@ -62,6 +62,23 @@ const WORK_TOOLS = ['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'bash
   'web_fetch', 'skill', 'todo_write', 'subagent', 'list_subagent_models', 'send_message', 'list_agents', 'interrupt_agent']
 /** The DSH tools the main Session keeps: only `skill`; routing and read-only assessment use its own `orchestrator_*` tools, with no shell or filesystem access. */
 const MASTER_TOOLS = ['skill']
+/** Maximum wait time (ms) allowed by the worker preset's `dsh-tool-jobs` (`cordis.patch.yml`). */
+export const WORKER_JOB_WAIT_CAP_MS = 5_000
+/** Returned to a worker that tries to wait longer than `WORKER_JOB_WAIT_CAP_MS` in `job_output(wait: true)`. */
+const WORKER_JOB_WAIT_GUARD = 'Worker job_output(wait: true) is capped at 5 seconds (5000 ms), overriding the generic tool:jobs prompt. '
+  + 'Do not poll job_output(wait: true) in a loop; when blocked on a running background job, stop calling tools and end your turn '
+  + '(without calling orchestrator_report with ready, blocked or failed) so completion wakes you with its result.'
+/**
+ * Refuses `job_output(wait: true)` calls that ask to wait longer than the worker preset's 5-second cap (`maxWaitTimeoutMs` in
+ * `cordis.patch.yml`), breaking busy-poll loops at runtime with instructions to end the turn and let completion wake the worker.
+ */
+function workerJobWait(execution?: { name: string; arguments: unknown }): string | undefined {
+  if (execution?.name !== 'job_output') return undefined
+  const args = execution.arguments && typeof execution.arguments === 'object'
+    ? execution.arguments as { wait?: unknown; timeout_ms?: unknown } : {}
+  if (args.wait === true && typeof args.timeout_ms === 'number' && args.timeout_ms > WORKER_JOB_WAIT_CAP_MS) return WORKER_JOB_WAIT_GUARD
+  return undefined
+}
 
 /**
  * Creates and decorates orchestrator and worker DSH `Agent` sessions with role models, system prompt sections from `Prompts`, runtime skills, and restricted tool sets.
@@ -248,17 +265,21 @@ export class Sessions {
   }
   /**
    * An Executor Session's tools: only the profile's work tools, which DSH requires to be known, and none once its ticket
-   * ended. A failed or blocked worker keeps its tools, so a person may continue it in its Session; only automated input waits
-   * (see the executor). Read inherited tools through the parent scope, which includes the preset's tools. The global view
-   * misses preset tools; the agent's own view also includes local tools such as subagent, which restrict refuses to name.
+   * ended. Worker sessions (not spawned subagents, which run under `standard` and whose jobs are killed on turn end) also
+   * guard `job_output(wait: true)` calls asking to wait beyond the 5-second preset cap so workers end their turn instead of
+   * busy-polling. A failed or blocked worker keeps its tools, so a person may continue it in its Session; only automated
+   * input waits (see the executor). Read inherited tools through the parent scope, which includes the preset's tools. The
+   * global view misses preset tools; the agent's own view also includes local tools such as subagent, which restrict refuses
+   * to name.
    */
-  private workOnly(agent: Agent, ticketId: string): (() => void)[] {
+  private workOnly(agent: Agent, ticketId: string, subagent = false): (() => void)[] {
     const store = this.host.store
     const parent = scopeParentOf(agent)
     const allow = WORK_TOOLS.filter(name => agent.ctx.tools.get(name, parent))
-    return [agent.ctx.tools.restrict({ allow }), agent.ctx.tools.guard(() => {
+    return [agent.ctx.tools.restrict({ allow }), agent.ctx.tools.guard(execution => {
       const current = store.tickets.get(ticketId)
-      return !current || !liveTicket(current) ? 'Ticket ended; new work needs a new authorized ticket' : undefined
+      if (!current || !liveTicket(current)) return 'Ticket ended; new work needs a new authorized ticket'
+      return subagent ? undefined : workerJobWait(execution)
     })]
   }
   /**
@@ -274,7 +295,7 @@ export class Sessions {
     }
     const ticketId = parent === undefined ? undefined : ticketOfSession(parent)
     if (ticketId === undefined || !this.host.store.tickets.get(ticketId)) return
-    this.bindings.set(agent, { disposers: this.workOnly(agent, ticketId), subagent: true })
+    this.bindings.set(agent, { disposers: this.workOnly(agent, ticketId, true), subagent: true })
   }
   /** Register the skills of a prompt version in the agent's skill scope, in place of an earlier version's. */
   private bindSkills(binding: SessionBinding, version: PromptVersion): void {

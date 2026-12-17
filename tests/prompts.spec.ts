@@ -246,4 +246,12 @@ describe('overrides of built-in parts', () => {
         + `The prepare command of a ticket directory reads the same variables:\n${ENVIRONMENT_LINE}`)
     })
   })
+  it('tells workers about the 5-second bash/job_output cap, turn-end wakeups, and not watching bound PR CI', () => {
+    const worker = composePrompt(defaultPrompts(), 'worker')
+    expect(worker).toContain('both bash and job_output(wait: true) are capped at 5 seconds')
+    expect(worker).toContain('overrides the generic tool:jobs instruction')
+    expect(worker).toContain('end your turn (without calling orchestrator_report with ready, blocked or failed)')
+    expect(worker).toContain('30 minutes')
+    expect(worker).toContain('Do not run gh pr checks --watch')
+  })
 })
