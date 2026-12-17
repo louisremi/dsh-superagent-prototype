@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [v0.1.0-augmented.6] - 2026-12-17
+
 ### Fixed
 
 - **Worker `job_output(wait: true)` busy-polling:** Workers no longer loop on `job_output(wait: true)` against the `dsh-superagent-worker` preset's 5-second `maxWaitTimeoutMs` cap (`cordis.patch.yml`). A worker-side tool guard in `src/app/sessions.ts` now refuses every `job_output(wait: true)` call, whatever its `timeout_ms`, since even short waits repeated against a running job make the same loop; its message tells the worker to read output with `job_output` without `wait`, or end its turn so completion wakes it (spawned subagents may still wait, as their jobs are killed on turn end). `prompts/work.md` now documents the 5-second `bash` cap and the refused `job_output(wait: true)` (overriding the generic `tool:jobs` instruction), tells workers to end their turn rather than poll while waiting on background jobs (noting the 30-minute idle limit), and reminds them not to run `gh pr checks --watch` on bound ticket PRs since the host delivers CI updates directly. Upgrading: no action required unless your deployment overrode the `runtime/work` prompt part in the panel ([#17](https://github.com/louisremi/dsh-superagent-prototype/issues/17), [#18](https://github.com/louisremi/dsh-superagent-prototype/pull/18), [`fa82239`](https://github.com/louisremi/dsh-superagent-prototype/commit/fa82239), [`a547f71`](https://github.com/louisremi/dsh-superagent-prototype/commit/a547f71)).
@@ -80,7 +82,8 @@ Initial tagged release of the `augmented` fork, summarizing all changes since up
 - **DSH 0.2.2 and 0.2.3 prerelease support:** Widen `engines.dsh` in `package.json` to `^0.2.1-alpha.2 || ^0.2.2-alpha.2 || ^0.2.3-alpha.1` so the plugin loads without version exemptions on newer DSH prereleases ([`7cad13d`](https://github.com/louisremi/dsh-superagent-prototype/commit/7cad13d)).
 - **Corepack pnpm verification:** Pin `packageManager` in `package.json` to `pnpm@11.7.0` with its `+sha512` integrity hash so Corepack verifies downloads during container builds ([`c4bad78`](https://github.com/louisremi/dsh-superagent-prototype/commit/c4bad78)).
 
-[Unreleased]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.5...augmented
+[Unreleased]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.6...augmented
+[v0.1.0-augmented.6]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.5...v0.1.0-augmented.6
 [v0.1.0-augmented.5]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.4...v0.1.0-augmented.5
 [v0.1.0-augmented.4]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.3...v0.1.0-augmented.4
 [v0.1.0-augmented.3]: https://github.com/louisremi/dsh-superagent-prototype/compare/v0.1.0-augmented.2...v0.1.0-augmented.3
