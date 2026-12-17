@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Worker `job_output(wait: true)` busy-polling:** Workers no longer loop on `job_output(wait: true)` against the `dsh-superagent-worker` preset's 5-second `maxWaitTimeoutMs` cap (`cordis.patch.yml`). A worker-side tool guard in `src/app/sessions.ts` (`WORKER_JOB_WAIT_CAP_MS = 5000`) now refuses `job_output(wait: true)` calls requesting a `timeout_ms` above 5 seconds with an actionable message directing the worker to end its turn so completion wakes it (leaving spawned subagents uncapped, as their jobs are killed on turn end). `prompts/work.md` now explicitly documents the 5-second cap on both `bash` and `job_output(wait: true)` (overriding the generic `tool:jobs` instruction), tells workers to end their turn rather than poll while waiting on background jobs (noting the 30-minute idle limit), and reminds them not to run `gh pr checks --watch` on bound ticket PRs since the host delivers CI updates directly. Upgrading: no action required unless your deployment overrode the `runtime/work` prompt part in the panel ([#17](https://github.com/louisremi/dsh-superagent-prototype/issues/17), [#18](https://github.com/louisremi/dsh-superagent-prototype/pull/18), [`fa82239`](https://github.com/louisremi/dsh-superagent-prototype/commit/fa82239)).
+
 ## [v0.1.0-augmented.5] - 2026-12-17
 
 ### Added
