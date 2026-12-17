@@ -246,9 +246,9 @@ describe('overrides of built-in parts', () => {
         + `The prepare command of a ticket directory reads the same variables:\n${ENVIRONMENT_LINE}`)
     })
   })
-  it('tells workers about the 5-second bash cap, the refused job_output wait, turn-end wakeups, and not watching bound PR CI', () => {
+  it('tells workers about the 5-second shell cap, the refused job_output wait, turn-end wakeups, and not watching bound PR CI', () => {
     const worker = composePrompt(defaultPrompts(), 'worker')
-    expect(worker).toContain('bash is capped at 5 seconds and job_output(wait: true) is refused')
+    expect(worker).toContain('shell commands (bash/pwsh) are capped at 5 seconds and job_output(wait: true) is refused')
     expect(worker).toContain('Read a job\'s output with job_output without wait')
     expect(worker).toContain('overrides the generic tool:jobs instruction')
     expect(worker).toContain('end your turn (without calling orchestrator_report with ready, blocked or failed)')

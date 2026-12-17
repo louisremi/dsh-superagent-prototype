@@ -24,7 +24,7 @@ An `idle` Ticket has finished its turn without an outstanding question. A Trigge
 
 Each Ticket gets an Executor Session named `worker-<ticket id>` and a directory named after the Ticket's short name. Directories are created under the configured execution root, which defaults to `<stateDir>/work`. In this fork, a database created by declarative seeding (`src/seed.ts`) sets that root to `/workspace/.superagent-tickets` instead, beside the repository checkout, so that a Docker daemon which mounts only the workspace sees the Ticket directories at the same path; `DSH_SUPERAGENT_TICKET_ROOT` (an absolute path) or the seed file's `executor.directory` chooses another root, and an empty `executor.directory` keeps `<stateDir>/work`. The root applies to Tickets accepted after it is set: a Ticket keeps the directory it was given.
 
-Executor Sessions run commands without approval as the operator's OS user. Their `dsh-superagent-worker` preset contains the tools needed for work and moves foreground shell commands to background jobs after 5 seconds. This lets a worker receive new messages at the next step instead of waiting for a long command to finish.
+Executor Sessions run commands without approval as the operator's OS user. Their `dsh-superagent-worker` preset contains the tools needed for work and moves foreground shell commands to background jobs after 5 seconds. Worker sessions also refuse `job_output(wait: true)` via a tool guard in `src/app/sessions.ts`, so a worker reads job output without `wait` or ends its turn to let completion wake it rather than busy-polling. This lets a worker receive new messages at the next step instead of waiting for a long command to finish.
 
 The main Session uses `dsh-superagent-router`, which omits shell, job, and filesystem tools and exposes only `skill` alongside the application's `orchestrator_*` routing and read-only assessment tools. Sessions retain the preset selected at creation. Worker subagents use DeepSeek Harness's `standard` preset.
 
@@ -44,7 +44,7 @@ When an Assignment ends, its shell jobs are killed without waking the Session. I
 
 Stopping or restarting the plugin inside the DeepSeek Harness process uses the same shutdown path. Inputs not yet taken into Session history are retained. Shutdown waits up to 10 seconds for each worker's background work; a process restart ends that work outright. An Assignment interrupted while busy restarts with a recovery note.
 
-Worker subagents, including nested ones, use DeepSeek Harness's `standard` preset with the worker's permissions. They retain only the worker's allowed work tools, and lose those tools when the Ticket ends. Under `standard`, a shell command moves to the background after 60 seconds. A subagent's jobs are killed when it ends.
+Worker subagents, including nested ones, use DeepSeek Harness's `standard` preset with the worker's permissions. They retain only the worker's allowed work tools, and lose those tools when the Ticket ends. Under `standard`, a shell command moves to the background after 60 seconds and a subagent's jobs are killed when it ends, so subagents are exempt from the `job_output(wait: true)` refusal.
 
 ### Preparing a Ticket directory
 
