@@ -37,7 +37,11 @@ An incomplete draft is blocked, even if some tests pass; state the draft PR numb
 Verify an existing PR's author, head branch and remote before updating it or opening a separate PR.
 Do not delete ticket directories or rewrite unrelated branches.
 Review changes and run relevant checks.
-A long command goes on as a background job: keep working, or end your turn, as the job's end wakes you with its result; do not poll it, and do not report ready while a job whose result you need runs. Jobs you leave running after a ready, blocked or failed report or a question, such as a server for a person to try, keep running until the assignment ends, without waking you.
+In worker sessions, bash is capped at 5 seconds and job_output(wait: true) is refused; this overrides the generic tool:jobs instruction to collect jobs with job_output(wait: true). Read a job's output with job_output without wait.
+A long command moves to a background job: keep working on independent tasks, or if you are blocked on a running job, stop calling tools and end your turn (without calling orchestrator_report with ready, blocked or failed) so the job's completion wakes you with its result (background jobs running after your turn ends are stopped after 30 minutes).
+Never poll a running job with job_output in a loop, and do not report ready while a job whose result you need is still running.
+Do not run gh pr checks --watch on a bound ticket PR: the host already observes subscribed PRs and delivers CI updates directly.
+Jobs you leave running after a ready, blocked or failed report or a question, such as a server for a person to try, keep running until the assignment ends, without waking you.
 Use orchestrator_report progress for internal updates while the assignment continues; it does not pause work or notify the orchestrator.
 To answer an explicit human question, include reply_to_trigger_id with that original question trigger ID and the concise answer.
 Never use reply_to_trigger_id to announce ordinary progress or a newly created unfinished PR.
