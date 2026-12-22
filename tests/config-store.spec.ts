@@ -295,6 +295,10 @@ describe('writes that keep what is on disk', () => {
   })
 })
 
+it('names the export before the scaffold when the config folder is missing, which an upgrade must not skip', () => {
+  expect(() => loadConfigDir(join(tempDir(), 'config'))).toThrow(/--export.*--init/)
+})
+
 describe('symlinked config files', () => {
   /** Move every file of the config folder to a repository beside it, linking each one back, as GNU stow does. */
   function linked(prompts = defaultPrompts()): { dir: string; repo: string } {

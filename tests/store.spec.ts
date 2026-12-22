@@ -222,6 +222,27 @@ it('stays paused over the upgrade from settings kept in SQLite, until a person r
   reopened.close()
 })
 
+it('takes over a pause the earlier version saved after an export opened its database', () => {
+  const path = join(directory, 'orchestrator.sqlite')
+  const save = (revision: number, paused: boolean) => {
+    const legacy = new Store(path)
+    legacy.set(KV.settings.version(revision), { revision, savedAt: '', source: 'panel', policyVersion: '', policyChanged: false, notified: [],
+      settings: SettingsSchema.parse({ paused }) })
+    legacy.set(KV.settings.revision, revision)
+    legacy.close()
+  }
+  const paused = () => { const store = new Store(path); try { return store.paused() } finally { store.close() } }
+  save(1, false)
+  expect(paused()).toBe(false)
+  save(2, true)
+  expect(paused()).toBe(true)
+  // From then on the pause is this version's own.
+  const upgraded = new Store(path)
+  upgraded.setPaused(false)
+  upgraded.close()
+  expect(paused()).toBe(false)
+})
+
 it('replaces a working-set column an earlier build defined otherwise, and drops one this version no longer has', () => {
   const path = join(directory, 'orchestrator.sqlite')
   const db = new DatabaseSync(path)

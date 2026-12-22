@@ -448,3 +448,15 @@ describe('seeding beside existing files', () => {
     expect(existsSync(join(dir, 'config'))).toBe(false)
   })
 })
+
+it('leaves no config folder behind when the database cannot record the seeded pause', () => {
+  const dir = tempDir(), configDir = join(dir, 'config'), plan = resolveSeedPlan({ seedJson: { paused: true } })
+  // A folder in the database's place cannot be opened, whoever runs the test.
+  mkdirSync(join(dir, 'orchestrator.sqlite'))
+  expect(() => writeSeedDatabase(join(dir, 'orchestrator.sqlite'), plan, configDir)).toThrow()
+  expect(existsSync(configDir)).toBe(false)
+  rmSync(join(dir, 'orchestrator.sqlite'), { recursive: true })
+  writeSeedDatabase(join(dir, 'orchestrator.sqlite'), plan, configDir)
+  const store = new Store(join(dir, 'orchestrator.sqlite'))
+  try { expect(store.paused()).toBe(true) } finally { store.close() }
+})

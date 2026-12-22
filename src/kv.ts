@@ -35,7 +35,9 @@ export const KV = {
    */
   config: { revision: family<RevisionMark>('config-revision:'), applied: record<ConfigSettings>('config-applied') },
   /** Runtime: the main Session's ID and operational pause state. */
-  runtime: { masterId: record<string>('master-id'), paused: record<boolean>('paused') },
+  runtime: { masterId: record<string>('master-id'), paused: record<boolean>('paused'),
+    /** The settings version of before the config folder whose pause `paused` was last taken from. */
+    pauseCopied: record<number>('pause-copied') },
   /** Sessions: prompt revisions each Session has worked under, ordered oldest first; the last entry (`.at(-1)`) is its active revision. */
   sessions: { prompts: family<number[], [session: string]>('session-prompts:') },
   /** Schema 11 migration: legacy main-Session queues imported into the effect table. */

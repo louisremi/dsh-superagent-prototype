@@ -99,7 +99,7 @@ Copy [examples/profile.cordis.patch.yml](../examples/profile.cordis.patch.yml) t
 
 Initialize a new config folder before first start with `node lib/seed.js --init <configDir>`, or migrate an existing pre-YAML `orchestrator.sqlite` database with `node lib/seed.js --export <stateDir>/orchestrator.sqlite [--config-dir <configDir>]`; `--write <db-path>` seeds both from a seed file and the environment. A deployment paused before the migration stays paused. All three refuse a folder that already holds config files; `--force` overwrites the files they write and keeps the others. They check that the result loads and otherwise leave the folder as it was. New files and folders are readable by their owner only (modes `0600` and `0700`), so run the command as the user `dsh-superagent` runs as; a file keeps its mode when it is rewritten.
 
-`dsh-superagent` reads the config folder at startup and never auto-writes missing files. Editing files on disk takes effect on restart, and then has the effects of a save in the panel: open Tickets hear of a Policy change that bears on them, and the main Session of every changed block. Until that restart, a panel save or Policy sync that would overwrite an edited file is refused. Config files may be symlinks, for example into a Git checkout: saves write to the file a link names, and a link to a missing file stops startup. If any folder that holds config files, linked ones included, is not writable, the whole configuration is read-only.
+`dsh-superagent` reads the config folder at startup and never auto-writes missing files. Editing files on disk takes effect on restart, and then has the effects of a save in the panel: open Tickets hear of a Policy change that bears on them, and the main Session of every changed block. Until that restart, a panel save or Policy sync that would overwrite an edited file is refused. So is a save or **Check again** that has to restart `dsh-superagent` while a file in the folder is invalid; the message names the file. Config files may be symlinks, for example into a Git checkout: saves write to the file a link names, and a link to a missing file stops startup. If any folder that holds config files, linked ones included, is not writable, the whole configuration is read-only.
 
 After the first start, edit machine limits in **Settings → Deployment** or the DeepSeek Harness Plugin Manager. Changes apply without restart. `stateDir`, `configDir`, and `configReadOnly` cannot be changed there. Invalid values or unknown configuration keys prevent startup; the log identifies the key.
 
@@ -244,12 +244,19 @@ From an allowed GitHub account, open an Issue or post a comment containing `@<ag
 
 ## Upgrade
 
-1. Wait until no Executor is in the middle of a turn.
-2. Back up `<stateDir>/orchestrator.sqlite` and the config folder.
+1. Wait until no Executor is in the middle of a turn, then run `scripts/dsh-superagent stop`.
+2. Back up `<stateDir>/orchestrator.sqlite` and, if there is one, the config folder.
 3. Run `git pull && pnpm install && pnpm build`.
-4. Run `scripts/dsh-superagent restart` and inspect its status.
+4. Only when upgrading from `v0.1.0-augmented.6` or earlier, which kept settings and prompts in the database, export them to the config folder. Without it this version does not start, and `--init` would create default settings in their place. Run the command as the user `dsh-superagent` runs as, with the service still stopped:
 
-A restart ends running Assignments and starts replacements with recovery notes. Team text and overridden prompt parts are retained; parts without overrides follow the new defaults. Review parts marked **Default updated** after upgrading.
+   ```sh
+   node lib/seed.js --export <stateDir>/orchestrator.sqlite --config-dir <configDir>
+   ```
+
+   `<configDir>` is `<stateDir>/config` unless `configDir` or `DSH_SUPERAGENT_CONFIG_DIR` names another folder. If the earlier version ran again after an export, export once more with `--force`: settings saved since are not in the folder.
+5. Run `scripts/dsh-superagent start` and inspect its status.
+
+Stopping ends running Assignments and the next start replaces them with recovery notes. Team text and overridden prompt parts are retained; parts without overrides follow the new defaults. Review parts marked **Default updated** after upgrading.
 
 A database migrated by a newer version cannot be opened by an older one. Rollback therefore requires the pre-upgrade backup. After upgrading DeepSeek Harness itself, restart the running instance so the panel loads matching artifacts.
 
@@ -279,6 +286,7 @@ Setup problems appear on the overview with a link to the fix, in the panel's lan
 | `status` exits 3 | Setup waits: `setup` says what is missing, and the overview links to the setting that fixes it |
 | `status` exits 1 | The service does not run, runs twice, does not answer, or its runtime reports an error; the output and the newest log say which |
 | `… timed out after 90 s`, `… was stopped by …`, `… exited with code …` or `… could not run: …` | A CLI failed without printing why; run the named program by hand as the operator's user to see its own message |
+| `Configuration directory does not exist` (log) | After an upgrade, run the export step of Upgrade above; for a new deployment, run `node lib/seed.js --init <configDir>` |
 | The panel says dsh-superagent is not answering | It is restarting, or did not start because of its configuration; the DeepSeek Harness log names the cause |
 | `dsh-superagent configuration has keys it does not use` (log) | Remove the named keys; the message says where each value lives now |
 | The log says the plugin is incompatible with the running dsh | Install a DeepSeek Harness version within the `engines.dsh` range |

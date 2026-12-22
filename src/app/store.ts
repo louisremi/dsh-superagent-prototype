@@ -6,7 +6,7 @@ import { key, threadKey, type ChannelRef, type Decision, type OutboundMessage, t
   type ThreadFacts, type Ticket, type Trigger, type TriggerDisposition } from '../core/index.ts'
 import { KV, type Family, type Key } from '../kv.ts'
 import { SettingsSchema, type Settings, type SettingsBlock, type SettingsOrigin, type SettingsSave } from '../policy.ts'
-import type { ConfigSettings, ConfigStore } from './config-store.ts'
+import { canonicalSettings, type ConfigSettings, type ConfigStore } from './config-store.ts'
 import type { PromptConfig, PromptVersion } from './prompts.ts'
 import { OLDEST_SCHEMA, SCHEMA_VERSION, migrateTo11, tooOld } from './migration.ts'
 import { Versions } from './versions.ts'
@@ -45,6 +45,14 @@ const SETS: Record<string, Record<string, string>> = {
     AND value ->> '$.ticketId' IS NOT NULL THEN (value ->> '$.ticketId') || ' ' || (value ->> '$.channel.thread') END)` },
 }
 export { SCHEMA_VERSION }
+/** Settings SQLite holds, in the form the config folder gives them, or `undefined` when this version cannot read them. */
+function readable(value: unknown): ConfigSettings | undefined {
+  try {
+    const { paused: _paused, ...settings } = SettingsSchema.parse(value)
+    return canonicalSettings(settings)
+  } catch { return undefined }
+}
+
 /**
  * SQLite backing store implementing domain `Repositories`, view read queries, versioned settings, outbox receipts, and key-value state.
  * The Runtime opens it after locking the state directory and automatically migrates supported older schemas on startup.
@@ -190,11 +198,16 @@ export class Store implements Repositories {
   private memorySettings: ConfigSettings = (() => { const { paused: _paused, ...rest } = SettingsSchema.parse({}); return rest })()
   private readonly memoryRevisions = new Map<string, number>()
 
-  /** Carry the pause of settings saved in SQLite, before the config folder, over to its own record once, however the folder was made. */
+  /**
+   * Carry the pause of settings saved in SQLite, before the config folder, over to its own record, however the folder was made.
+   * Again only when the earlier version saved settings since, as it does when `seed.js --export` ran before the upgrade.
+   */
   private keepLegacyPause(): void {
-    if (this.get(KV.runtime.paused) !== undefined) return
+    const revision = this.get(KV.settings.revision), copied = this.get(KV.runtime.pauseCopied)
+    if (revision === undefined || revision === copied) return
     const paused: unknown = new Versions<SettingsVersion>(this, KV.settings.revision, KV.settings.version).current()?.settings.paused
-    if (typeof paused === 'boolean') this.setPaused(paused)
+    if (typeof paused === 'boolean' && (copied !== undefined || this.get(KV.runtime.paused) === undefined)) this.setPaused(paused)
+    this.set(KV.runtime.pauseCopied, revision)
   }
   /** A settings block's or the prompts' last revision and content saved in SQLite, before the config folder, if any. */
   private legacyPart(name: string): { revision: number; content: unknown } | undefined {
@@ -202,8 +215,9 @@ export class Store implements Repositories {
       const revision = this.get(KV.prompts.revision)
       return revision === undefined ? undefined : { revision, content: this.readLegacyPrompts() }
     }
-    const settings = new Versions<SettingsVersion>(this, KV.settings.revision, KV.settings.version).current()?.settings
-    if (!settings) return undefined
+    const legacy = new Versions<SettingsVersion>(this, KV.settings.revision, KV.settings.version).current()?.settings
+    if (!legacy) return undefined
+    const settings = readable(legacy) ?? legacy
     const content = name.startsWith('source:') ? settings.sources?.[name.slice('source:'.length)] : settings[name as 'policy' | 'eval' | 'executor']
     return { revision: this.get(KV.settings.block(name as SettingsBlock)) ?? 0, content }
   }
@@ -213,10 +227,7 @@ export class Store implements Repositories {
    */
   appliedSettings(): ConfigSettings | undefined {
     const applied: unknown = this.get(KV.config.applied) ?? new Versions<SettingsVersion>(this, KV.settings.revision, KV.settings.version).current()?.settings
-    const parsed = applied === undefined ? undefined : SettingsSchema.safeParse(applied)
-    if (!parsed?.success) return undefined
-    const { paused: _paused, ...settings } = parsed.data
-    return settings
+    return applied === undefined ? undefined : readable(applied)
   }
   /** Record the current settings as those the Engine works under. */
   markApplied(): void {
@@ -240,12 +251,16 @@ export class Store implements Repositories {
   blockRevision(block: SettingsSave): number {
     return this.config ? this.config.blockRevision(block) : (this.memoryRevisions.get(block) ?? 0)
   }
-  /** Persist one settings block to `ConfigStore` (or in-memory fallback when no `ConfigStore` is attached) and return its new revision. */
-  saveBlock(block: SettingsBlock, value: unknown): number {
+  /**
+   * Persist one settings block to `ConfigStore` (or in-memory fallback when no `ConfigStore` is attached) and return its new revision.
+   * @param effects - Records what the save causes, in its transaction and under the new settings; when it fails, nothing is saved.
+   */
+  saveBlock(block: SettingsBlock, value: unknown, effects: () => void = () => {}): number {
     const parsed = SettingsSchema.parse(value)
     const { paused: _paused, ...clean } = parsed
-    if (this.config) return this.config.saveBlock(block, clean)
+    if (this.config) return this.config.saveBlock(block, clean, record => { this.atomic(() => { record(); effects() }) })
     this.memorySettings = clean
+    this.atomic(effects)
     const next = (this.memoryRevisions.get(block) ?? 0) + 1
     this.memoryRevisions.set(block, next)
     return next

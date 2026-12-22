@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -205,23 +205,32 @@ describe('overrides of built-in parts', () => {
       expect(prompts.compose(saved.config, 'orchestrator')).toBe(prompts.compose({ ...defaultPrompts(), communication: 'Ours.', overrides: {} }, 'orchestrator'))
     })
   })
-  it('drops an override of a part a later version no longer has, which the loaded config holds, and lists it as removed', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'prompt-retired-'))
-    const configDir = join(dir, 'config')
+  it('keeps the file of an override that names no built-in part over saves, unused, until a save leaves it out', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prompt-unknown-'))
+    const configDir = join(dir, 'config'), overrides = join(configDir, 'prompts', 'overrides')
     const { paused: _paused, ...baseSettings } = SettingsSchema.parse({ sources: { github: { enabled: true, config: {} } } })
     const retired = { ...defaultPrompts(), overrides: { 'runtime/retired': { text: 'Old.', base: 'b' } } }
     try {
-      // Only a part the saved version holds goes quietly; one a client makes up is refused.
+      // Only what the config folder holds is kept; a part a client makes up is refused.
       withStore(store => {
         expect(() => promptsOf(store).validate(retired)).toThrow(new UserError('unknownPromptPart', { part: 'runtime/retired' }))
       })
       writeConfigDir(configDir, baseSettings, retired)
+      writeFileSync(join(overrides, 'runtime', 'wroker.md'), 'Misspelled.')
+      writeFileSync(join(overrides, 'About these files.md'), '# Notes\r\n')
       const store = new Store(join(dir, 'db'), () => {}, new ConfigStore(configDir))
       try {
-        const prompts = promptsOf(store)
-        expect(prompts.defaultChanged(retired)).toEqual([{ part: 'runtime/retired', base: 'b', removed: true }])
-        expect(prompts.validate(retired)).toEqual(defaultPrompts())
-        expect(USER_ERRORS.unknownPromptPart[0]).toBe('refused')
+        const prompts = promptsOf(store), { config } = prompts.current()
+        const unknown = ['About these files', 'runtime/retired', 'runtime/wroker']
+        expect(prompts.defaultChanged(config).filter(item => item.removed).map(item => item.part).sort()).toEqual(unknown)
+        expect(store.config!.unusedOverrides()).toEqual(unknown)
+        const saved = prompts.save({ ...config, communication: 'Ours.' }, 0, 'panel')
+        expect(Object.keys(prompts.current().config.overrides!).sort()).toEqual(unknown)
+        expect(readFileSync(join(overrides, 'runtime', 'wroker.md'), 'utf8')).toBe('Misspelled.')
+        expect(readFileSync(join(overrides, 'About these files.md'), 'utf8')).toBe('# Notes\r\n')
+        expect(prompts.compose(prompts.current().config, 'worker')).toBe(prompts.compose({ ...defaultPrompts(), communication: 'Ours.' }, 'worker'))
+        prompts.save(defaultPrompts(), saved.revision, 'panel')
+        expect(existsSync(overrides)).toBe(false)
       } finally { store.close() }
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })

@@ -413,13 +413,11 @@ export function writeSeedDatabase(dbPath: string, plan: SeedPlan, configDir?: st
   const configSettings = { ...rest, policy: { ...rest.policy, rules: baseRules } }
   // The checks of a save in the panel, so no seeded override is one dsh-superagent would refuse or never apply.
   const prompts = plan.prompts ? validatePrompts(plan.prompts, {}, DEFAULT_PROMPT_MAX_CHARS) : defaultPrompts()
-  writeConfigDir(targetDir, configSettings, prompts)
-  const store = new Store(dbPath)
-  try {
-    store.setPaused(paused)
-  } finally {
-    store.close()
-  }
+  // A folder without its pause would start unpaused, so neither stays without the other.
+  writeConfigDir(targetDir, configSettings, prompts, () => {
+    const store = new Store(dbPath)
+    try { store.setPaused(paused) } finally { store.close() }
+  })
   return targetDir
 }
 

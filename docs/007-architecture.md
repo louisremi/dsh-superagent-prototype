@@ -155,7 +155,7 @@ Its interfaces are grouped by purpose:
 - **Domain repositories:** `atomic`, plus `triggers`, `threads`, `tickets` and `decisions`, each with `get`, `save` and list queries. Indexed working sets are `threads.active()`, `tickets.open()`, `tickets.active()` and `read.subscribedThreads`.
 - **Read queries:** `read` serves views, tools and Source polls through methods such as `threadTriggers`, `triggerStats`, `search` and `droppedReplies`. These methods never write.
 - **Source metadata:** `threads.describe` and `threads.patchMeta` update Source-owned Thread metadata.
-- **Operational pause & settings bridge:** `paused` and `setPaused` persist operational pause state in SQLite (`KV.runtime.paused`); `settings`, `saveBlock`, and `blockRevision` delegate to `ConfigStore` (`src/app/config-store.ts`), which loads YAML settings and Markdown prompt files from `configDir` at startup and writes them atomically on UI saves when writable. The Store keeps the revisions of `ConfigStore` in SQLite, and with `markApplied` the settings the Engine last worked under; `Settings.applyDiskEdits` compares these with the files at startup. Pre-YAML snapshots are read for `seed.ts --export`, and once on upgrade to continue their revisions and pause.
+- **Operational pause & settings bridge:** `paused` and `setPaused` persist operational pause state in SQLite (`KV.runtime.paused`); `settings`, `saveBlock`, and `blockRevision` delegate to `ConfigStore` (`src/app/config-store.ts`), which loads YAML settings and Markdown prompt files from `configDir` at startup and writes them atomically on UI saves when writable. The Store keeps the revisions of `ConfigStore` in SQLite, and with `markApplied` the settings the Engine last worked under; `Settings.applyDiskEdits` compares these with the files at startup. Pre-YAML snapshots are read for `seed.ts --export`, and on upgrade to continue their revisions and pause. A save writes its files, records its revision and effects in one transaction, and restores the files when that fails.
 - **Outbox receipts:** `replyStatus` and `receipts`, written only by Outbox. Receipt operations are `get`, `waiting`, `behind`, `add`, `settle` and `withdraw`. `behind` checks whether an earlier message for the same Ticket and conversation is waiting with fewer than three failures. A withdrawn message settles with `channelGone` or `channelIgnored`. Read queries expose failed and dropped replies through `failingReplies`, `droppedReplies` and `droppedSince`.
 - **Typed key-value records:** `get`, `set`, `delete` and `keys`, using entries from `KV`.
 
@@ -478,6 +478,7 @@ A generated column is computed from its row's JSON and is empty outside its set,
 | Prompt versions | `prompt-revision`, `prompt-version:<n>` |
 | Config folder | `config-revision:<block>` and `config-revision:prompts`, each a revision with the hash of its content; `config-applied`, the settings the Engine last worked under |
 | Main Session | `master-id` |
+| Pause | `paused`; `pause-copied`, the pre-YAML settings version it was last taken from |
 | Session prompt history | `session-prompts:<session id>` |
 | Source state | Read positions such as `github-cursor:<number>`, PR CI fingerprints and seen Feishu-topic messages; keys begin with the kind or `thread-` plus a Thread key |
 | Display names | `source-labels:<source id>` |

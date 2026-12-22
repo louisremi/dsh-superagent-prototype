@@ -220,7 +220,7 @@ it('shows a draft\'s template of a generated part filled, and names a part by it
   expect(text()).toContain(`「${zh['promptPart.runtime/policy']}」的模板必须保留占位符 {rules}`)
 })
 
-it('lists the overrides of parts this version no longer has, which the next save drops', async () => {
+it('lists the overrides that name no part this version has, which it does not use', async () => {
   server.prompts.defaultChanged = [{ part: 'runtime/retired', base: 'b', removed: true }]
   at({ page: 'settings', query: { group: 'prompts' } })
   await mount()

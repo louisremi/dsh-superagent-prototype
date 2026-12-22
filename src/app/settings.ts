@@ -7,7 +7,7 @@ import type { Settings as SettingsValue, SettingsBlock, SettingsOrigin, Settings
 import type { SourceHost } from '../sources/host.ts'
 import type { HealthBoard, HealthEntry } from '../infra/health.ts'
 import { SourceRegistry } from '../sources/registry.ts'
-import { BUILTIN_SOURCES } from './config-store.ts'
+import { BUILTIN_SOURCES, canonicalSettings } from './config-store.ts'
 import { resolveRoleModel } from './role-models.ts'
 import { changedPaths, promptsNotice, settingsNotice } from './notices.ts'
 import type { Sessions } from './sessions.ts'
@@ -173,7 +173,7 @@ export class Settings {
    * @param origin - Caller origin; restricts authorization policy, accept mode, execution-environment, and account-CLI changes to `'panel'` (except `'sync'` refreshing synced source allowed lists) as a guardrail against prompt-injected tool calls; `origin` has no default so no caller receives panel privileges implicitly.
    * @returns Save outcome with the block's current `revision`, whether `policy_changed`, whether `restarting`, and `context_delivery` status (`'injected'` or `'pending'`).
    * @throws SettingsConflict when `block`'s revision changed before or during validation checks.
-   * @throws UserError | z.ZodError when `block` is unknown, the source is not installed, `value` is invalid (such as an `executor` block carrying `paused`, which only `pause` sets), a non-panel `origin` changes panel-only fields, or a role-model or account check fails.
+   * @throws UserError | z.ZodError when `block` is unknown, the source is not installed, `value` is invalid (such as an `executor` block carrying `paused`, which only `pause` sets), a non-panel `origin` changes panel-only fields, or a role-model or account check fails, or when the save would restart into a config folder that does not load (`configUnloadable`).
    */
   async save(block: SettingsBlock, value: unknown, revision: number, origin: SettingsOrigin) {
     if (this.readOnly()) throw new UserError('configReadOnly')
@@ -196,30 +196,40 @@ export class Settings {
     }
     rules.guard?.(current, candidate, origin)
     if (setupChanged(current, candidate)) await this.host.setup.checkAccounts(block, candidate)
-    if (stale()) throw new SettingsConflict('Settings changed during the checks. Reload before saving.')
+    // Write the worker command shims first, so a command the saved settings block is one no worker still finds.
+    const blocked = candidate.executor.blockedCommands
+    const shims = blocked.join(' ') !== current.executor.blockedCommands.join(' ')
+    try {
+      if (shims) await this.host.setup.blockCommands(blocked)
+      if (stale()) throw new SettingsConflict('Settings changed during the checks. Reload before saving.')
+      return await this.record(block, version => rules.merge(version, parsed, id), origin)
+    } catch (error) {
+      // Back to the shims of the settings in force; the save's own error is the one to report.
+      if (shims) await this.host.setup.blockCommands(store.settings().executor.blockedCommands).catch(() => {})
+      throw error
+    }
+  }
+  /** Saves `block` as `merge` puts it into the settings of this moment, with its effects or not at all; see `save`. */
+  private async record(block: SettingsBlock, merge: (settings: SettingsValue) => SettingsValue, origin: SettingsOrigin) {
+    const { store, engine, sessions } = this.host
     // Re-read current settings after async checks in case unrelated blocks were saved concurrently.
     const old = store.settings()
-    const settings = SettingsSchema.parse(rules.merge(old, parsed, id))
+    const settings: SettingsValue = { paused: old.paused, ...canonicalSettings(merge(old)) }
     if (JSON.stringify(settings) === JSON.stringify(old)) {
       const delivery = await sessions.delivery(`settings:${block}`)
       return { saved: true, revision: store.blockRevision(block), policy_changed: false, restarting: false, context_delivery: delivery }
     }
     const restarting = setupChanged(old, settings) || !this.host.setup.configured()
+    if (restarting) store.config?.assertLoadable()
     const before = policyVersion(old), after = policyVersion(settings)
     const scope = (version: SettingsValue) => ({
       scope: (input: { source: string; meta: Record<string, unknown> }) => this.host.sources.scope(input, version) })
     const effects = before === after ? new Map() : policyEffects(store.tickets.open(), old, settings, scope)
-    // Write the updated YAML block atomically first; only record side effects once the file write succeeds.
-    const nextRevision = store.saveBlock(block, settings)
-    store.atomic(() => {
+    const nextRevision = store.saveBlock(block, settings, () => {
       if (origin !== 'tool') sessions.notify(...settingsNotice(block, changedPaths(old, settings)))
       if (before !== after) engine.policyChanged(before, after, effects)
       store.markApplied()
     })
-    // Rewrite worker command shims immediately when `blockedCommands` changes.
-    const blocked = settings.executor.blockedCommands
-    const changed = blocked.join(' ') !== old.executor.blockedCommands.join(' ')
-    if (changed) await this.host.setup.blockCommands(blocked)
     // When restarting, the notice stays pending until after the restart; `setup.restart()` defers until this call returns.
     const delivery = restarting ? 'pending' : await sessions.delivery(`settings:${block}`)
     if (restarting) this.host.setup.restart()

@@ -65,8 +65,7 @@ function writableYamlPath(dir: string, stem: string): string {
   return existing ?? join(dir, `${stem}.yaml`)
 }
 
-function readYamlObject(path: string, label: string): Record<string, unknown> {
-  const raw = readFileSync(path, 'utf8')
+function parseYamlObject(raw: string, path: string, label: string): Record<string, unknown> {
   let parsed: unknown
   try { parsed = parseYaml(raw, { strict: true }) }
   catch (error) { throw new Error(`Invalid YAML in ${label} (${path}): ${error instanceof Error ? error.message : String(error)}`, { cause: error }) }
@@ -278,8 +277,8 @@ function cleanIdentityEntries(entries: unknown): unknown {
   if (!Array.isArray(entries)) return entries
   return entries.map(entry => {
     if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-      const record = entry as Record<string, unknown>
-      return record.name === undefined || record.name === '' ? { id: record.id } : record
+      const { name, ...rest } = entry as Record<string, unknown>
+      return name === undefined || name === '' ? rest : entry
     }
     return entry
   })
@@ -349,13 +348,28 @@ function validatePolicyFile(raw: Record<string, unknown>, path: string): Setting
   return { ...policy, sources: validatedSources }
 }
 
-/** Read and validate the file at `path` that holds `block`. */
-function readBlock(block: SettingsBlock, path: string): unknown {
-  if (block === 'eval') return parseZod(EvalConfigSchema, readYamlObject(path, 'eval.yaml'), 'eval.yaml', path)
-  if (block === 'executor') return parseZod(ExecutorConfigSchema, readYamlObject(path, 'executor.yaml'), 'executor.yaml', path)
-  if (block === 'policy') return validatePolicyFile(readYamlObject(path, 'policy.yaml'), path)
+/** Validate `raw`, the text of the file at `path` that holds `block`. */
+function parseBlock(block: SettingsBlock, raw: string, path: string): unknown {
+  if (block === 'eval') return parseZod(EvalConfigSchema, parseYamlObject(raw, path, 'eval.yaml'), 'eval.yaml', path)
+  if (block === 'executor') return parseZod(ExecutorConfigSchema, parseYamlObject(raw, path, 'executor.yaml'), 'executor.yaml', path)
+  if (block === 'policy') return validatePolicyFile(parseYamlObject(raw, path, 'policy.yaml'), path)
   const id = block.slice('source:'.length)
-  return validateSourceInstance(id, readYamlObject(path, `sources/${id}.yaml`), path)
+  return validateSourceInstance(id, parseYamlObject(raw, path, `sources/${id}.yaml`), path)
+}
+const readBlock = (block: SettingsBlock, path: string): unknown => parseBlock(block, readFileSync(path, 'utf8'), path)
+
+const blocksOf = (settings: ConfigSettings): SettingsBlock[] =>
+  ['eval', 'executor', 'policy', ...Object.keys(settings.sources).map(id => `source:${id}` as const)]
+
+/**
+ * `settings` as the config folder reads them back once saved: the one form of settings that mean the same, whose keys are in
+ * one order and whose empty optional fields are gone. Every copy in memory has it, since `policyVersion` hashes the text.
+ */
+export function canonicalSettings(settings: ConfigSettings): ConfigSettings {
+  const read = Object.fromEntries(blocksOf(settings).map(block => [block, parseBlock(block, serializeBlock(block, settings), block)]))
+  const { paused: _paused, ...canonical } = SettingsSchema.parse({ paused: false, eval: read.eval, executor: read.executor, policy: read.policy,
+    sources: Object.fromEntries(Object.keys(settings.sources).map(id => [id, read[`source:${id}`]])) })
+  return canonical
 }
 
 /** Read and validate the team sections, skills and overrides under `<dir>/prompts`. */
@@ -393,7 +407,7 @@ function readPrompts(dir: string): PromptConfig {
  */
 export function loadConfigDir(dir: string): { settings: ConfigSettings; prompts: PromptConfig } {
   if (!isDirectory(dir)) {
-    throw new Error(`Configuration directory does not exist: ${dir}. Run "node lib/seed.js --init ${dir}" for a new setup or "node lib/seed.js --export <db-path> --config-dir ${dir}" to migrate an existing database.`)
+    throw new Error(`Configuration directory does not exist: ${dir}. To upgrade a deployment that kept its settings in orchestrator.sqlite, run "node lib/seed.js --export <db-path> --config-dir ${dir}"; for a new one, "node lib/seed.js --init ${dir}".`)
   }
   const sourcesDir = join(dir, 'sources')
   const paths = { eval: resolveYamlPath(dir, 'eval'), executor: resolveYamlPath(dir, 'executor'), policy: resolveYamlPath(dir, 'policy'),
@@ -413,18 +427,22 @@ export function loadConfigDir(dir: string): { settings: ConfigSettings; prompts:
   }
   const { paused: _paused, ...settings } = SettingsSchema.parse({ paused: false, eval: readBlock('eval', paths.eval!),
     executor: readBlock('executor', paths.executor!), policy: readBlock('policy', paths.policy!), sources })
-  return { settings, prompts: readPrompts(dir) }
+  return { settings: canonicalSettings(settings), prompts: readPrompts(dir) }
 }
 
+/** The YAML text of `block` under `settings`. */
+function serializeBlock(block: SettingsBlock, settings: ConfigSettings): string {
+  if (block === 'eval') return serializeEval(settings.eval)
+  if (block === 'executor') return serializeExecutor(settings.executor)
+  if (block === 'policy') return serializePolicy(settings.policy)
+  const instance = block.startsWith('source:') ? settings.sources[block.slice('source:'.length)] : undefined
+  if (!instance) throw new UserError('unknownBlock', { block })
+  return serializeSource(instance)
+}
 /** The file `block` is saved to, and its content under `settings`. */
 function blockChange(dir: string, block: SettingsBlock, settings: ConfigSettings): FileChange {
-  if (block === 'eval') return { path: writableYamlPath(dir, 'eval'), content: serializeEval(settings.eval) }
-  if (block === 'executor') return { path: writableYamlPath(dir, 'executor'), content: serializeExecutor(settings.executor) }
-  if (block === 'policy') return { path: writableYamlPath(dir, 'policy'), content: serializePolicy(settings.policy) }
-  const id = block.startsWith('source:') ? block.slice('source:'.length) : undefined
-  const instance = id === undefined ? undefined : settings.sources[id]
-  if (id === undefined || !instance) throw new UserError('unknownBlock', { block })
-  return { path: writableYamlPath(join(dir, 'sources'), id), content: serializeSource(instance) }
+  const content = serializeBlock(block, settings)
+  return { path: block.startsWith('source:') ? writableYamlPath(join(dir, 'sources'), block.slice('source:'.length)) : writableYamlPath(dir, block), content }
 }
 
 /** The prompt files of `config`: `communication`, `scope`, `delivery`, `skills` and `overrides`. */
@@ -440,11 +458,10 @@ function promptChanges(dir: string, config: PromptConfig): FileChange[] {
 
 /**
  * Write a complete configuration (all settings blocks and prompts) into `dir`, keeping every other file there, and check that
- * it loads; when it does not, `dir` is left as it was.
+ * it loads; when it does not, or `record`, run after that for what belongs with the folder, fails, `dir` is left as it was.
  */
-export function writeConfigDir(dir: string, settings: ConfigSettings, prompts: PromptConfig): void {
-  const blocks: SettingsBlock[] = ['eval', 'executor', 'policy', ...Object.keys(settings.sources).map(id => `source:${id}` as const)]
-  applyChanges([...blocks.map(block => blockChange(dir, block, settings)), ...promptChanges(dir, prompts)], () => { loadConfigDir(dir) })
+export function writeConfigDir(dir: string, settings: ConfigSettings, prompts: PromptConfig, record: () => void = () => {}): void {
+  applyChanges([...blocksOf(settings).map(block => blockChange(dir, block, settings)), ...promptChanges(dir, prompts)], () => { loadConfigDir(dir); record() })
 }
 
 /** Check whether `dir` already holds any file dsh-superagent would load (used by `--init`, `--write` and `--export` to avoid clobbering). */
@@ -461,6 +478,9 @@ export interface RevisionLedger {
   /** The revision and content of a part as versions before the config folder last saved it in SQLite. */
   legacy(name: string): { revision: number; content: unknown } | undefined
 }
+
+/** Runs `record`, which stores the new revision, in one transaction with what else a save records; a failure undoes the save. */
+export type SaveTransaction = (record: () => void) => void
 
 /**
  * In-memory holder and atomic file writer for settings blocks and prompt files loaded from `configDir`.
@@ -543,13 +563,39 @@ export class ConfigStore {
     this.marks.set(part, mark)
     return mark
   }
-  /** Record what was just written as the part's next revision. */
-  private advance(part: ConfigPart, revision: number): number {
-    const mark = { revision: revision + 1, hash: fingerprint(this.content(part)) }
-    this.disk.set(part, diskState(this.dir, part))
-    this.marks.set(part, mark)
-    this.ledger?.set(part, mark)
-    return mark.revision
+  /**
+   * Write `changes`, take over what they read back as with `adopt`, and record it as the part's next revision in
+   * `transaction`. A failure of any of these, the transaction's commit included, restores the files and what is in memory.
+   */
+  private write(part: ConfigPart, changes: readonly FileChange[], adopt: () => void, transaction: SaveTransaction): number {
+    this.refuseOverEdits(part)
+    const last = this.mark(part), settings = this.currentSettings, prompts = this.currentPrompts, disk = this.disk.get(part)
+    try {
+      applyChanges(changes, () => {
+        adopt()
+        const mark = { revision: last.revision + 1, hash: fingerprint(this.content(part)) }
+        this.disk.set(part, diskState(this.dir, part))
+        this.marks.set(part, mark)
+        transaction(() => { this.ledger?.set(part, mark) })
+      })
+    } catch (error) {
+      this.currentSettings = settings
+      this.currentPrompts = prompts
+      this.marks.set(part, last)
+      if (disk === undefined) this.disk.delete(part)
+      else this.disk.set(part, disk)
+      throw error
+    }
+    return last.revision + 1
+  }
+  /** Refuse to restart into a folder that does not load, which would take the panel down with it. */
+  assertLoadable(): void {
+    try { loadConfigDir(this.dir) }
+    catch (error) { throw new UserError('configUnloadable', { error: error instanceof Error ? error.message : String(error) }) }
+  }
+  /** Override files that name no built-in part, misspelled or of a part an earlier version had, which no prompt uses. */
+  unusedOverrides(): string[] {
+    return Object.keys(this.currentPrompts.overrides ?? {}).filter(part => !builtInPart(part)).sort()
   }
   /** Refuse to write over files edited since they were loaded: only a restart reads such an edit, which the save would undo. */
   private refuseOverEdits(part: ConfigPart): void {
@@ -572,38 +618,33 @@ export class ConfigStore {
   /**
    * Atomically write one modified settings block to `configDir`, update in-memory state to what it reads back as, and advance
    * its revision.
+   * @param transaction - Records the revision together with the effects of the save.
    * @throws UserError when read-only (`configReadOnly`) or when the block's file was edited since it was loaded (`configChangedOnDisk`).
    */
-  saveBlock(block: SettingsBlock, next: ConfigSettings): number {
+  saveBlock(block: SettingsBlock, next: ConfigSettings, transaction: SaveTransaction = record => { record() }): number {
     if (this.readOnly) throw new UserError('configReadOnly')
-    const { paused: _paused, ...clean } = SettingsSchema.parse({ paused: false, ...next })
+    const clean = canonicalSettings(next)
     const change = blockChange(this.dir, block, clean)
-    this.refuseOverEdits(block)
-    const { revision } = this.mark(block)
-    let saved: unknown
-    applyChanges([change], () => { saved = readBlock(block, change.path) })
-    this.currentSettings = block.startsWith('source:')
-      ? { ...clean, sources: { ...clean.sources, [block.slice('source:'.length)]: saved as Settings['sources'][string] } }
-      : { ...clean, [block]: saved }
-    return this.advance(block, revision)
+    return this.write(block, [change], () => { readBlock(block, change.path); this.currentSettings = clean }, transaction)
   }
 
   /**
    * Atomically write all prompt Markdown files to `configDir`, delete those of removed skills and overrides, update in-memory
-   * state to what they read back as, and advance the prompt revision.
+   * state to what they read back as, and advance the prompt revision. The file of an unused override that `config` still holds
+   * stays as it is.
+   * @param transaction - Records the revision together with the effects of the save.
    * @throws UserError like `saveBlock`.
    */
-  savePrompts(config: PromptConfig): number {
+  savePrompts(config: PromptConfig, transaction: SaveTransaction = record => { record() }): number {
     if (this.readOnly) throw new UserError('configReadOnly')
-    const writes = promptChanges(this.dir, PromptConfigSchema.parse(config))
-    this.refuseOverEdits('prompts')
-    const { revision } = this.mark('prompts')
-    const wanted = new Set(writes.map(change => change.path))
+    const { overrides = {}, ...rest } = PromptConfigSchema.parse(config)
+    const unused = new Set(this.unusedOverrides().filter(part => Object.hasOwn(overrides, part)))
+    const writes = promptChanges(this.dir, { ...rest, overrides: Object.fromEntries(Object.entries(overrides).filter(([part]) => !unused.has(part))) })
+    const wanted = new Set([...writes.map(change => change.path), ...[...unused].map(part => join(overridesOf(this.dir), `${part}.md`))])
     const removed = filesOf(this.dir, 'prompts').filter(path => !wanted.has(path))
-    let saved: PromptConfig | undefined
-    applyChanges([...writes, ...removed.map(path => ({ path, content: null }))], () => { saved = readPrompts(this.dir) })
+    const revision = this.write('prompts', [...writes, ...removed.map(path => ({ path, content: null }))],
+      () => { this.currentPrompts = readPrompts(this.dir) }, transaction)
     for (const path of removed) pruneEmptyDirs(dirname(path), join(this.dir, 'prompts'))
-    this.currentPrompts = saved!
-    return this.advance('prompts', revision)
+    return revision
   }
 }

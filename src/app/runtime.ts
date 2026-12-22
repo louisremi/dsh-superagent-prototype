@@ -196,7 +196,7 @@ export class Runtime extends Service implements SourceHost {
     const { setup: { deployment }, sources } = this
     return ticketEnvironment({ deployment, sources, settings: this.store.settings(), ticket, ...trigger ? { trigger } : {} })
   }
-  checkSetup(): void { this.setup.check() }
+  checkSetup(): void { this.config.assertLoadable(); this.setup.check() }
   receive(trigger: Trigger): ReceiveResult { return this.passes.receive(trigger) }
   idle(): Promise<void> { return this.passes.idle() }
   pump(): Promise<void> { return this.passes.pump() }
@@ -209,6 +209,10 @@ export class Runtime extends Service implements SourceHost {
     this.disposers.push(registerHttp(this.ctx, this.httpHost()))
     // Before any work resumes, and also while setup waits, so a later save does not pass for the edit on disk.
     this.settings.applyDiskEdits()
+    for (const part of this.config.unusedOverrides()) {
+      this.ctx.logger.warn('dsh-superagent does not use the prompt override %s: this version has no built-in part of that name; rename or delete the file',
+        join(this.config.dir, 'prompts', 'overrides', `${part}.md`))
+    }
     await this.ensureDefaultWorkspace()
     if (!await this.setup.run(this.store.settings())) {
       this.runtimeHealth.set({ ...health('paused', 'setupPending'), at: now() })
@@ -249,7 +253,7 @@ export class Runtime extends Service implements SourceHost {
       get deployment() { return setup.deployment },
       get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem },
       configured: () => setup.configured(), links: () => runtime.links(), ticketEnvironment: ticket => runtime.ticketEnvironment(ticket),
-      checkSetup: () => { setup.check() }, requestPass: () => { passes.request() },
+      checkSetup: () => { runtime.checkSetup() }, requestPass: () => { passes.request() },
       // DSH 0.2.3+ moved the model catalog from `sessionController.modelCatalog()` to `modelController.catalog()`.
       models: () => {
         const controller = this.ctx.get('modelController' as never) as { catalog?: () => Promise<ModelCatalog> } | undefined

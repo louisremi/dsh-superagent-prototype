@@ -27,8 +27,8 @@ export type PartKey = typeof PART_KEYS[number]
 const OverrideSchema = z.object({ text: z.string(),
   base: z.string().optional().describe('Key of the built-in text it was edited from; copy as read, or omit.') }).strict()
 /**
- * A configuration, whose overrides may name a part a later version no longer has, which `Prompts.validate` drops when the
- * saved version holds it and refuses otherwise.
+ * A configuration, whose overrides may name a part this version does not have, which `Prompts.validate` keeps when the saved
+ * version holds it and refuses otherwise.
  */
 export const PromptConfigSchema = z.object({ communication: z.string(), scope: z.string(), delivery: z.string(),
   skills: z.record(SkillNameSchema, z.string()), overrides: z.record(z.string(), OverrideSchema).optional()
@@ -122,7 +122,8 @@ export function composeSkill(config: PromptConfig, name: string): string {
 /**
  * Parse a configuration: an override names a built-in part, holds text and keeps its template's placeholders, and records the
  * built-in text it was edited from: the saved override's unless it names one, else the current one. It goes once its text is
- * the built-in text again, and so does one of a part this version no longer has, which the saved version holds.
+ * the built-in text again. One the saved version holds that names no built-in part stays as saved: a person wrote it, and may
+ * have misspelled the part or need the text of one this version no longer has.
  * @param saved - Overrides of the saved configuration; empty when there is none, as when seeding.
  * @param limit - Largest configuration, in characters.
  */
@@ -130,7 +131,7 @@ export function validatePrompts(value: unknown, saved: NonNullable<PromptConfig[
   const { overrides, ...config } = PromptConfigSchema.parse(value)
   const kept = Object.entries(overrides ?? {}).flatMap(([name, override]) => {
     const part = builtInPart(name)
-    if (!part && Object.hasOwn(saved, name)) return []
+    if (!part && Object.hasOwn(saved, name)) return [[name, saved[name]!] as const]
     if (!part) throw new UserError('unknownPromptPart', { part: name })
     if (!override.text.trim()) throw new UserError('promptPartEmpty', { part: name })
     const missing = (part.placeholders ?? []).filter(placeholder => !override.text.includes(placeholder))
@@ -195,24 +196,32 @@ export class Prompts {
       parts: { orchestrator: promptParts(config, 'orchestrator', environment, policy), worker: promptParts(config, 'worker', environment) },
       skills: Object.fromEntries(this.skills(config)), scope: 'Team sections, skills, and overrides of built-in parts, which follow their built-in text until overridden. Workers additionally inherit the host prompt and repository AGENTS.md. Prompt text changes what the agents are told, not what dsh-superagent allows: tool permissions, the gate and account wrappers stay.' }
   }
-  save(value: unknown, baseRevision: number, source: SettingsOrigin): PromptVersion {
+  /**
+   * Save a configuration edited from `baseRevision`.
+   * @param effects - Records what the save causes, in its transaction; when it fails, nothing is saved.
+   */
+  save(value: unknown, baseRevision: number, source: SettingsOrigin, effects: (revision: number) => void = () => {}): PromptVersion {
     if (this.readOnly()) throw new UserError('configReadOnly')
     if (source !== 'panel') throw new UserError('panelOnlyPrompts')
     const previous = this.current()
     if (previous.revision !== baseRevision) throw new PromptConflict(`Prompt version changed to ${previous.revision}; compare the latest version before saving`)
     const config = this.validate(value)
-    const revision = this.store.config ? this.store.config.savePrompts(config) : ++this.memoryRevision
-    if (!this.store.config) this.memoryConfig = config
+    const revision = previous.revision + 1
+    const { config: files } = this.store
+    if (files) files.savePrompts(config, record => { this.store.atomic(() => { record(); effects(revision) }) })
+    else {
+      this.store.atomic(() => { effects(revision) })
+      this.memoryRevision = revision
+      this.memoryConfig = config
+    }
     return { revision, previousRevision: previous.revision, savedAt: new Date().toISOString(), source, config }
   }
 }
 /** Save a new prompt revision and notify the main Session when the change originated outside its own tool call. */
-export async function savePrompts(host: { store: Pick<Store, 'atomic'>; prompts: Pick<Prompts, 'save'>; sessions: Pick<Sessions, 'notify' | 'delivery'> },
+export async function savePrompts(host: { prompts: Pick<Prompts, 'save'>; sessions: Pick<Sessions, 'notify' | 'delivery'> },
   config: unknown, baseRevision: number, origin: SettingsOrigin) {
-  const version = host.store.atomic(() => {
-    const saved = host.prompts.save(config, baseRevision, origin)
-    if (origin !== 'tool') host.sessions.notify(...promptsNotice(saved.revision))
-    return saved
+  const version = host.prompts.save(config, baseRevision, origin, revision => {
+    if (origin !== 'tool') host.sessions.notify(...promptsNotice(revision))
   })
   return { revision: version.revision, effect: 'next-request' as const, context_delivery: await host.sessions.delivery('prompts') }
 }
