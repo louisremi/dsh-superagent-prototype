@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { Prompts } from '../src/app/prompts.ts'
+import { ConfigStore, writeConfigDir } from '../src/app/config-store.ts'
+import { Prompts, defaultPrompts } from '../src/app/prompts.ts'
 import { Store } from '../src/app/store.ts'
-import { seedForkRules } from '../src/fork-rules.ts'
-import { DEFAULT_BRANCH_PREFIX, DEFAULT_GITHUB_CLI, DEFAULT_TICKET_ROOT_NAME, defaultPrepareCommand, parseRoleModel, resolveSeedPlan, writeSeedDatabase } from '../src/seed.ts'
+import { KV } from '../src/kv.ts'
+import { SettingsSchema } from '../src/policy.ts'
+import { DEFAULT_BRANCH_PREFIX, DEFAULT_GITHUB_CLI, DEFAULT_TICKET_ROOT_NAME, defaultPrepareCommand, exportFromDatabase, initConfigDir, parseRoleModel, resolveSeedPlan, writeSeedDatabase } from '../src/seed.ts'
 
 const dirs: string[] = []
 function tempDir(): string {
@@ -231,8 +233,8 @@ describe('resolveSeedPlan', () => {
   })
 })
 
-describe('writeSeedDatabase and CLI', () => {
-  it('writes settings, fork rules, and prompt revision 1 cleanly with no lingering WAL file', () => {
+describe('writeSeedDatabase, initConfigDir, exportFromDatabase and CLI', () => {
+  it('writes YAML/Markdown config files, fork rules, and operational paused state cleanly with no lingering WAL file', () => {
     const dir = tempDir()
     const db = join(dir, 'orchestrator.sqlite')
     const plan = resolveSeedPlan({
@@ -242,25 +244,27 @@ describe('writeSeedDatabase and CLI', () => {
         DSH_SUPERAGENT_COMMIT_AUTHOR: 'Bot <bot@example.invalid>',
       },
     })
-    writeSeedDatabase(db, plan)
+    const configDir = writeSeedDatabase(db, plan)
     expect(existsSync(`${db}-wal`)).toBe(false)
+    expect(configDir).toBe(join(dir, 'config'))
+    expect(existsSync(join(configDir, 'policy.yaml'))).toBe(true)
+    expect(existsSync(join(configDir, 'sources', 'github.yaml'))).toBe(true)
+    expect(existsSync(join(configDir, 'prompts', 'delivery.md'))).toBe(true)
 
-    const store = new Store(db)
+    const config = new ConfigStore(configDir)
+    const store = new Store(db, () => {}, config)
     try {
       expect(store.settings().paused).toBe(false)
       expect(store.settings().policy.rules.some(rule => rule.id === 'pr-review')).toBe(true)
       expect(store.settings().sources.github?.config.observePulls).toBe(true)
-      expect(seedForkRules(store)).toEqual([])
       const prompts = new Prompts(store, () => 100000, () => undefined, () => false)
-      expect(prompts.current().revision).toBe(1)
       expect(prompts.current().config.delivery).toContain('Commit as author: Bot <bot@example.invalid>.')
-      expect(prompts.version(0).config.delivery).not.toContain('Commit as author:')
     } finally {
       store.close()
     }
   })
 
-  it('preserves explicit DSH_SUPERAGENT_GITHUB_OBSERVE_PULLS=false after writeSeedDatabase and seedForkRules', () => {
+  it('preserves explicit DSH_SUPERAGENT_GITHUB_OBSERVE_PULLS=false after writeSeedDatabase', () => {
     const dir = tempDir()
     const db = join(dir, 'orchestrator.sqlite')
     const plan = resolveSeedPlan({
@@ -270,20 +274,18 @@ describe('writeSeedDatabase and CLI', () => {
         DSH_SUPERAGENT_GITHUB_OBSERVE_PULLS: 'false',
       },
     })
-    writeSeedDatabase(db, plan)
+    const configDir = writeSeedDatabase(db, plan)
 
-    const store = new Store(db)
+    const store = new Store(db, () => {}, new ConfigStore(configDir))
     try {
       expect(store.settings().policy.rules.some(rule => rule.id === 'pr-review')).toBe(true)
-      expect(store.settings().sources.github?.config.observePulls).toBe(false)
-      expect(seedForkRules(store)).toEqual([])
       expect(store.settings().sources.github?.config.observePulls).toBe(false)
     } finally {
       store.close()
     }
   })
 
-  it('preserves explicit custom policy.rules from a seed file without seedForkRules re-adding omitted rules', () => {
+  it('preserves explicit custom policy.rules from a seed file without adding omitted fork rules', () => {
     const dir = tempDir()
     const db = join(dir, 'orchestrator.sqlite')
     const plan = resolveSeedPlan({
@@ -293,20 +295,66 @@ describe('writeSeedDatabase and CLI', () => {
         },
       },
     })
-    writeSeedDatabase(db, plan)
+    const configDir = writeSeedDatabase(db, plan)
 
-    const store = new Store(db)
+    const store = new Store(db, () => {}, new ConfigStore(configDir))
     try {
       expect(store.settings().policy.rules.map(r => r.id)).toEqual(['custom-only'])
       expect(store.settings().sources.github?.config.observePulls).toBe(false)
-      expect(seedForkRules(store)).toEqual([])
-      expect(store.settings().policy.rules.map(r => r.id)).toEqual(['custom-only'])
     } finally {
       store.close()
     }
   })
 
-  it('supports --resolve and --write via CLI', () => {
+  it('scaffolds a valid config folder via initConfigDir and refuses overwriting unless forced', () => {
+    const dir = tempDir()
+    const configDir = join(dir, 'config')
+    initConfigDir(configDir)
+    const loaded = new ConfigStore(configDir)
+    expect(loaded.settings(false).policy.rules.some(rule => rule.id === 'pr-review')).toBe(true)
+    expect(loaded.settings(false).sources.github?.config.observePulls).toBe(true)
+    expect(loaded.prompts()).toEqual(defaultPrompts())
+    expect(() => initConfigDir(configDir)).toThrow(/already contains config files/)
+    expect(() => initConfigDir(configDir, { force: true })).not.toThrow()
+  })
+
+  it('exports legacy SQLite settings and prompts via exportFromDatabase without deleting legacy KV rows', () => {
+    const dir = tempDir()
+    const db = join(dir, 'orchestrator.sqlite')
+    const configDir = join(dir, 'exported')
+    const legacySettings = SettingsSchema.parse({
+      paused: true,
+      eval: { mode: 'auto', timeoutSeconds: 90 },
+      policy: { sources: { github: { allowed: [{ id: 'alice:123' }] } } },
+      sources: { github: { enabled: true, config: { repository: 'acme/legacy', cli: '/usr/local/bin/gh', observePulls: true } } },
+    })
+    const legacyPrompts = { ...defaultPrompts(), scope: 'Legacy scope.', skills: { deploy: 'Deploy carefully.' } }
+    const seedStore = new Store(db)
+    try {
+      seedStore.set(KV.settings.revision, 1)
+      seedStore.set(KV.settings.version(1), { revision: 1, savedAt: '2026-09-01T00:00:00Z', source: 'panel', policyVersion: 'v', policyChanged: true, notified: [], settings: legacySettings })
+      seedStore.set(KV.prompts.revision, 1)
+      seedStore.set(KV.prompts.version(1), { revision: 1, previousRevision: 0, savedAt: '2026-09-01T00:00:00Z', source: 'panel', config: legacyPrompts })
+    } finally {
+      seedStore.close()
+    }
+    const result = exportFromDatabase(db, configDir)
+    expect(result).toEqual({ configDir, paused: true, hasLegacySettings: true, hasLegacyPrompts: true })
+    const config = new ConfigStore(configDir)
+    const reopened = new Store(db, () => {}, config)
+    try {
+      expect(reopened.paused()).toBe(true)
+      expect(reopened.settings()).toMatchObject(legacySettings)
+      expect(config.prompts()).toEqual(legacyPrompts)
+      // Legacy KV rows remain intact for rollback safety.
+      expect(reopened.readLegacySettings()).toEqual(legacySettings)
+      expect(reopened.readLegacyPrompts()).toEqual(legacyPrompts)
+    } finally {
+      reopened.close()
+    }
+  })
+
+  it('supports --resolve, --write, --init and --export via CLI', () => {
     const dir = tempDir()
     const seedPath = join(dir, 'seed.json')
     const dbPath = join(dir, 'orchestrator.sqlite')
@@ -335,5 +383,30 @@ describe('writeSeedDatabase and CLI', () => {
     )
     expect(existsSync(dbPath)).toBe(true)
     expect(existsSync(`${dbPath}-wal`)).toBe(false)
+    expect(existsSync(join(dir, 'config', 'sources', 'github.yaml'))).toBe(true)
+
+    const initDir = join(dir, 'init-cfg')
+    execFileSync(
+      process.execPath,
+      ['--experimental-transform-types', '--no-warnings', script, '--init', initDir],
+      { env: { PATH: process.env.PATH } },
+    )
+    expect(existsSync(join(initDir, 'policy.yaml'))).toBe(true)
+    expect(existsSync(join(initDir, 'prompts', 'communication.md'))).toBe(true)
+
+    // Verify writeConfigDir round-trip works cleanly via CLI --export as well.
+    const exportDir = join(dir, 'exported-cli')
+    const legacyDb = join(dir, 'legacy.sqlite')
+    const s = new Store(legacyDb)
+    s.set(KV.settings.revision, 1)
+    s.set(KV.settings.version(1), { revision: 1, savedAt: '2026-09-01T00:00:00Z', source: 'panel', policyVersion: 'v', policyChanged: false, notified: [], settings: SettingsSchema.parse({ paused: true }) })
+    s.close()
+    const exported = JSON.parse(execFileSync(
+      process.execPath,
+      ['--experimental-transform-types', '--no-warnings', script, '--export', legacyDb, '--config-dir', exportDir],
+      { encoding: 'utf8', env: { PATH: process.env.PATH } },
+    )) as { configDir: string; paused: boolean }
+    expect(exported).toMatchObject({ configDir: exportDir, paused: true })
+    expect(existsSync(join(exportDir, 'eval.yaml'))).toBe(true)
   })
 })

@@ -189,15 +189,20 @@ it('closes a database it cannot open as this version\'s, so a later attempt can 
     expect(close).toHaveBeenCalledOnce()
   } finally { close.mockRestore() }
 })
-it('keeps the settings as versions: the current settings are the snapshot of the current revision, kept nowhere else', () => {
-  const store = new Store(join(directory, 'orchestrator.sqlite'))
+it('persists operational paused state in SQLite without writing settings history snapshots', () => {
+  const path = join(directory, 'orchestrator.sqlite')
+  const store = new Store(path)
   expect(store.settings()).toEqual(SettingsSchema.parse({}))
-  store.saveSettings({ ...store.settings(), paused: true }, { source: 'panel', block: 'pause', policyVersion: 'v', policyChanged: false, notified: [] })
-  store.saveSettings({ ...store.settings(), executor: { ...store.settings().executor, maxWorkers: 5 } })
+  store.setPaused(true)
+  store.saveBlock('executor', { ...store.settings(), executor: { ...store.settings().executor, maxWorkers: 5 } })
   expect(store.settings()).toMatchObject({ paused: true, executor: { maxWorkers: 5 } })
-  expect(store.settingsHistory().map(version => [version.revision, version.source])).toEqual([[2, 'internal'], [1, 'panel']])
-  expect([store.get(KV.settings.revision), store.blockRevision('pause'), store.keys('settings').filter(name => name === 'settings')]).toEqual([2, 1, []])
+  expect(store.get(KV.settings.revision)).toBeUndefined()
+  expect(store.blockRevision('executor')).toBe(1)
   store.close()
+  const reopened = new Store(path)
+  expect(reopened.paused()).toBe(true)
+  expect(reopened.settings().paused).toBe(true)
+  reopened.close()
 })
 
 it('replaces a working-set column an earlier build defined otherwise, and drops one this version no longer has', () => {

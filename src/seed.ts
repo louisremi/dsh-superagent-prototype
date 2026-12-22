@@ -1,15 +1,16 @@
 /**
- * Fork: declarative first-start seeding for `orchestrator.sqlite` from environment variables and an optional JSON seed file.
- * Reuses the plugin's own Store, SourceRegistry, Policy, Eval, Executor and Prompts schemas so seeded databases are
- * byte-for-byte compatible with panel saves and fail closed on any invalid setting.
+ * Fork: declarative first-start seeding, config folder scaffolding (`--init`), and SQLite-to-YAML migration (`--export`).
+ * Reuses the plugin's own ConfigStore, Store, SourceRegistry, Policy, Eval, Executor and Prompts schemas so generated
+ * YAML/Markdown config folders match panel saves and fail closed on any invalid setting.
  */
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
-import { PromptConfigSchema, Prompts, defaultPrompts, type PromptConfig } from './app/prompts.ts'
+import { hasConfigFiles, normalizeIdentityList, writeConfigDir } from './app/config-store.ts'
+import { PromptConfigSchema, defaultPrompts, type PromptConfig } from './app/prompts.ts'
 import { Store } from './app/store.ts'
-import { FORK_RULES, FORK_RULE_GITHUB_CONFIG, seedForkRules } from './fork-rules.ts'
+import { FORK_RULES, FORK_RULE_GITHUB_CONFIG, applyForkRules } from './fork-rules.ts'
 import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, RoleModelSchema, RuleSchema, SettingsSchema,
   type RoleModel, type Settings } from './policy.ts'
 import { feishuKind } from './sources/feishu.ts'
@@ -168,12 +169,6 @@ export function parseRoleModel(spec: string, name = 'model'): RoleModel | null {
     throw new Error(`${name} must be formatted as provider/model or provider/model:effort, got ${JSON.stringify(spec)}`)
   }
   return RoleModelSchema.parse({ provider, model, ...effort ? { reasoningEffort: effort } : {} })
-}
-
-/** Normalize shorthand string lists (e.g. `allowed: ["alice"]`) in a seed file into `{ id }` records. */
-function normalizeIdentityList(value: unknown): unknown {
-  if (!Array.isArray(value)) return value
-  return value.map(item => typeof item === 'string' ? { id: item.trim() } : item)
 }
 
 function applyPromptCustomizations(
@@ -400,47 +395,117 @@ export function resolveSeedPlan(options: {
   }
 }
 
-/** Write a freshly seeded `orchestrator.sqlite` database from `plan` and close it cleanly. */
-export function writeSeedDatabase(dbPath: string, plan: SeedPlan): void {
+/**
+ * Write a freshly seeded YAML/Markdown config folder plus operational `paused` state in `orchestrator.sqlite`.
+ * `configDir` defaults to `DSH_SUPERAGENT_CONFIG_DIR` or `<dirname(dbPath)>/config`.
+ */
+export function writeSeedDatabase(dbPath: string, plan: SeedPlan, configDir?: string, options: { force?: boolean } = {}): string {
+  const targetDir = resolve(configDir || process.env.DSH_SUPERAGENT_CONFIG_DIR?.trim() || join(dirname(dbPath), 'config'))
+  if (!options.force && hasConfigFiles(targetDir)) {
+    throw new Error(`Configuration directory already contains config files: ${targetDir} (pass --force to overwrite)`)
+  }
+  const defaultPolicy = PolicyConfigSchema.parse({})
+  const baseRules = plan.customRules
+    ? plan.settings.policy.rules
+    : [...defaultPolicy.rules, ...FORK_RULES.filter(rule => !defaultPolicy.rules.some(existing => existing.id === rule.id))]
+  const { paused, ...rest } = plan.settings
+  const configSettings = { ...rest, policy: { ...rest.policy, rules: baseRules } }
+  writeConfigDir(targetDir, configSettings, plan.prompts ?? defaultPrompts())
   const store = new Store(dbPath)
   try {
-    // Offer fork rules (e.g. `pr-review`) first so its KV marker is recorded; if the seed file supplied
-    // explicit `policy.rules`, saving `plan.settings` below replaces them and `apply()` will not re-add them.
-    seedForkRules(store)
-    const rules = plan.customRules ? plan.settings.policy.rules : store.settings().policy.rules
-    const settings: Settings = {
-      ...plan.settings,
-      policy: { ...plan.settings.policy, rules },
+    store.setPaused(paused)
+  } finally {
+    store.close()
+  }
+  return targetDir
+}
+
+/** Scaffold a fresh default configuration folder (`eval.yaml`, `executor.yaml`, `policy.yaml`, `sources/github.yaml`, `prompts/*.md`). */
+export function initConfigDir(configDir: string, options: { force?: boolean } = {}): string {
+  const targetDir = resolve(configDir)
+  if (!options.force && hasConfigFiles(targetDir)) {
+    throw new Error(`Configuration directory already contains config files: ${targetDir} (pass --force to overwrite)`)
+  }
+  const base = SettingsSchema.parse({
+    sources: {
+      github: { enabled: true, config: githubKind.schema.parse({}) },
+    },
+  })
+  const withFork = applyForkRules(base)
+  const { paused: _paused, ...configSettings } = withFork
+  writeConfigDir(targetDir, configSettings, defaultPrompts())
+  return targetDir
+}
+
+/** Export legacy SQLite settings and prompts from `dbPath` into a YAML/Markdown config folder without deleting legacy KV rows. */
+export function exportFromDatabase(dbPath: string, configDir?: string, options: { force?: boolean } = {}): {
+  configDir: string; paused: boolean; hasLegacySettings: boolean; hasLegacyPrompts: boolean
+} {
+  if (!existsSync(dbPath)) throw new Error(`Database file does not exist: ${dbPath}`)
+  const targetDir = resolve(configDir || process.env.DSH_SUPERAGENT_CONFIG_DIR?.trim() || join(dirname(dbPath), 'config'))
+  if (!options.force && hasConfigFiles(targetDir)) {
+    throw new Error(`Configuration directory already contains config files: ${targetDir} (pass --force to overwrite)`)
+  }
+  const store = new Store(dbPath)
+  try {
+    const legacySettings = store.readLegacySettings()
+    const legacyPrompts = store.readLegacyPrompts()
+    const settings = legacySettings ?? SettingsSchema.parse({})
+    const sources: Settings['sources'] = {
+      ...settings.sources,
+      github: settings.sources.github ?? { enabled: true, config: githubKind.schema.parse({}) },
     }
-    store.saveSettings(settings)
-    if (plan.prompts) {
-      const prompts = new Prompts(store, () => 100000, () => undefined, () => false)
-      prompts.save(plan.prompts, 0, 'panel')
-    }
+    const { paused, ...rest } = { ...settings, sources }
+    writeConfigDir(targetDir, rest, legacyPrompts ?? defaultPrompts())
+    store.setPaused(paused)
+    return { configDir: targetDir, paused, hasLegacySettings: legacySettings !== undefined, hasLegacyPrompts: legacyPrompts !== undefined }
   } finally {
     store.close()
   }
 }
 
 function runCli(argv: string[]): void {
-  let mode: 'resolve' | 'write' | undefined
+  let mode: 'resolve' | 'write' | 'init' | 'export' | undefined
   let dbPath = ''
+  let configDir: string | undefined
   let seedJsonPath: string | undefined
   let workspaceHasGit: boolean | undefined
   let workspaceRoot = '/workspace'
+  let force = false
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!
     if (arg === '--resolve') mode = 'resolve'
     else if (arg === '--write') { mode = 'write'; dbPath = argv[++i] ?? '' }
+    else if (arg === '--init') { mode = 'init'; configDir = argv[++i] ?? '' }
+    else if (arg === '--export') { mode = 'export'; dbPath = argv[++i] ?? '' }
+    else if (arg === '--config-dir') configDir = argv[++i] ?? ''
     else if (arg === '--seed-json') seedJsonPath = argv[++i] ?? ''
     else if (arg === '--workspace-has-git') workspaceHasGit = true
     else if (arg === '--workspace-root') workspaceRoot = argv[++i] ?? ''
+    else if (arg === '--force') force = true
     else throw new Error(`Unknown option: ${arg}`)
   }
-  if (!mode) throw new Error('Usage: seed.js --resolve | --write <db-path> [--seed-json <file>] [--workspace-root <dir>]')
-  if (mode === 'write' && !dbPath) throw new Error('--write requires a database path')
+  if (!mode) {
+    throw new Error('Usage: seed.js --resolve | --write <db-path> [--config-dir <dir>] [--seed-json <file>] [--workspace-root <dir>] [--force] | --init <config-dir> [--force] | --export <db-path> [--config-dir <dir>] [--force]')
+  }
+  if ((mode === 'write' || mode === 'export') && !dbPath) throw new Error(`--${mode} requires a database path`)
+  if (mode === 'init' && !configDir) throw new Error('--init requires a config directory path')
+  if (configDir === '') throw new Error('--config-dir requires a directory path')
   if (seedJsonPath === '') throw new Error('--seed-json requires a file path')
+
+  if (mode === 'init') {
+    const written = initConfigDir(configDir!, { force })
+    process.stdout.write(JSON.stringify({ configDir: written }) + '\n')
+    return
+  }
+
+  if (mode === 'export') {
+    const result = exportFromDatabase(dbPath, configDir, { force })
+    if (existsSync(`${dbPath}-wal`)) throw new Error(`Exported database left a WAL file behind: ${dbPath}-wal`)
+    process.stdout.write(JSON.stringify(result) + '\n')
+    return
+  }
 
   const seedJson = seedJsonPath === undefined ? undefined : JSON.parse(readFileSync(seedJsonPath, 'utf8')) as unknown
   const detectedWorkspaceGit = workspaceHasGit ?? existsSync(join(workspaceRoot, '.git'))
@@ -456,7 +521,7 @@ function runCli(argv: string[]): void {
     return
   }
 
-  writeSeedDatabase(dbPath, plan)
+  writeSeedDatabase(dbPath, plan, configDir, { force })
   if (existsSync(`${dbPath}-wal`)) throw new Error(`Seeded database left a WAL file behind: ${dbPath}-wal`)
 }
 

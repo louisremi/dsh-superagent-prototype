@@ -60,15 +60,19 @@ it('shows a built-in skill with the CLI notes in the full prompt, editable as a 
   expect(all('.dt-nav-item').map(item => item.textContent)).toContain('dsh-superagent-testing')
 })
 
-it('loads all defaults into the draft from the history without saving them', async () => {
-  server.prompts.current = promptVersion(0, { ...defaultPrompts(), scope: 'Old scope' })
+it('shows only Edit and Full prompt subtabs (no SQLite history tab) and supports read-only browsing', async () => {
+  server.setup.config = { dir: '/srv/git-config', readOnly: true, readOnlyReason: 'configured' }
+  server.prompts.current = promptVersion(0, { ...defaultPrompts(), scope: 'Git-managed scope' })
   at({ page: 'settings', query: { group: 'prompts' } })
   await mount()
-  await click(tab(zh.promptViewHistory))
-  const first = `版本 0 · ${zh.promptHistoryInitial} · ${zh['historySource.defaults']}`
-  expect(all('.dt-row-title').map(title => title.textContent)).toContain(first)
-  await click(zh.promptDefaults)
-  expect(text()).toContain(zh.promptDraftFromDefaults)
+  expect(all('.dt-subtab').map(item => item.textContent)).toEqual([zh.promptViewEdit, zh.promptViewFull])
+  expect(text()).toContain('/srv/git-config')
+  expect(document.querySelector('.dt-add-skill')).toBeNull()
+  expect(all('.dt-savebar')).toHaveLength(0)
+  expect(document.querySelector<HTMLTextAreaElement>('textarea.dt-editor')?.readOnly).toBe(true)
+  await click(tab(zh.promptViewFull))
+  await settle()
+  expect(text()).toContain('Git-managed scope')
   expect(server.requests.some(request => request.path === 'prompts' && request.method === 'PUT')).toBe(false)
 })
 
@@ -221,18 +225,4 @@ it('lists the overrides of parts this version no longer has, which the next save
   at({ page: 'settings', query: { group: 'prompts' } })
   await mount()
   expect(text()).toContain(zh.promptRemovedParts.replace('{parts}', 'runtime/retired'))
-})
-
-it('loads a version from the history without its overrides of parts this version no longer has, so it saves', async () => {
-  const dispatch = { text: '## dispatch\nOurs.', base: builtInBase(builtInParts()['runtime/dispatch'].text) }
-  at({ page: 'settings', query: { group: 'prompts' } })
-  await mount()
-  await click(tab(zh.promptViewHistory))
-  // The version restored overrides a part a later version removed.
-  const saved = server.prompts.current
-  server.prompts.current = promptVersion(0, { ...defaultPrompts(), overrides: { 'runtime/dispatch': dispatch, 'runtime/retired': { text: 'Old.', base: 'b' } } })
-  await click(zh.promptRestore)
-  server.prompts.current = saved
-  await click(zh.save)
-  expect(server.prompts.current.config.overrides).toEqual({ 'runtime/dispatch': dispatch })
 })

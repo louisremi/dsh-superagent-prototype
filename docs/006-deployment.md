@@ -92,10 +92,14 @@ Copy [examples/profile.cordis.patch.yml](../examples/profile.cordis.patch.yml) t
 
 | Key | Required | Meaning |
 | --- | --- | --- |
-| `stateDir` | yes | Absolute path: the database, the lock, the command shims in `worker-bin`, the agent's git configuration and, by default, the Ticket directories in `work`. Back it up before upgrades |
+| `stateDir` | yes | Absolute path: the database, the lock, the command shims in `worker-bin`, the agent's git configuration and, by default, the Ticket directories in `work` and default config folder `config`. Back it up before upgrades |
+| `configDir` | no | Absolute path to the folder holding YAML settings (`eval.yaml`, `executor.yaml`, `policy.yaml`, `sources/*.yaml`) and Markdown prompts (`prompts/*.md`). Defaults to `<stateDir>/config`; overridden by `DSH_SUPERAGENT_CONFIG_DIR` |
+| `configReadOnly` | no | Boolean (default `false`; overridden by `DSH_SUPERAGENT_CONFIG_READONLY`). Disables editing settings and prompts from the web panel, tools, and Policy sync so the folder can be versioned in Git. Also activates automatically if `configDir` is not writable |
 | `promptMaxChars`, `admissionContextMaxPages`, `admissionContextTimeoutMs` | no | The largest saved prompt configuration, and how many Thread pages one assessment reads within what time |
 
-After the first start, edit machine limits in **Settings → Deployment** or the DeepSeek Harness Plugin Manager. Changes apply without restart. `stateDir` cannot be changed there. Invalid values or unknown configuration keys prevent startup; the log identifies the key.
+Initialize a new config folder before first start with `node lib/seed.js --init <configDir>`, or migrate an existing pre-YAML `orchestrator.sqlite` database with `node lib/seed.js --export <stateDir>/orchestrator.sqlite [--config-dir <configDir>]`. `dsh-superagent` reads the config folder at startup and never auto-writes missing files; editing files on disk takes effect on restart.
+
+After the first start, edit machine limits in **Settings → Deployment** or the DeepSeek Harness Plugin Manager. Changes apply without restart. `stateDir`, `configDir`, and `configReadOnly` cannot be changed there. Invalid values or unknown configuration keys prevent startup; the log identifies the key.
 
 ## Start and stop
 

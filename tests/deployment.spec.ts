@@ -42,11 +42,18 @@ vi.setConfig({ testTimeout: 30_000 })
 describe('configuration schema', () => {
   it('requires only the state directory and reads the editable fields through references', () => {
     expect(() => Config({})).toThrow('stateDir')
-    const read = machineOf(Config({ stateDir: join(dir, 'state') }))
+    const read = machineOf(Config({ stateDir: join(dir, 'state') }), {})
     // Limits are volatile references that the loader updates in place and callers read when used.
     expect({ ...read, promptMaxChars: read.promptMaxChars.get(), admissionContextMaxPages: read.admissionContextMaxPages.get(),
       admissionContextTimeoutMs: read.admissionContextTimeoutMs.get() })
-      .toEqual({ stateDir: join(dir, 'state'), promptMaxChars: 100000, admissionContextMaxPages: 10, admissionContextTimeoutMs: 15000 })
+      .toEqual({ stateDir: join(dir, 'state'), configDir: join(dir, 'state', 'config'), configReadOnly: false,
+        promptMaxChars: 100000, admissionContextMaxPages: 10, admissionContextTimeoutMs: 15000 })
+    const configured = machineOf(Config({ stateDir: join(dir, 'state'), configDir: join(dir, 'cfg'), configReadOnly: true }), {})
+    expect([configured.configDir, configured.configReadOnly]).toEqual([join(dir, 'cfg'), true])
+    const overridden = machineOf(Config({ stateDir: join(dir, 'state'), configDir: join(dir, 'cfg'), configReadOnly: false }),
+      { DSH_SUPERAGENT_CONFIG_DIR: join(dir, 'env-cfg'), DSH_SUPERAGENT_CONFIG_READONLY: 'true' })
+    expect([overridden.configDir, overridden.configReadOnly]).toEqual([join(dir, 'env-cfg'), true])
+    expect(() => machineOf(Config({ stateDir: join(dir, 'state') }), { DSH_SUPERAGENT_CONFIG_DIR: 'relative/cfg' })).toThrow('absolute path')
     expect(() => Config(minimal({ stateDir: 'relative/dir' }))).toThrow()
     expect(() => Config(minimal({ stateDir: '~/dir' }))).toThrow()
   })

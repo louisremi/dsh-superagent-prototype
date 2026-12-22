@@ -1,6 +1,6 @@
 import { Context } from '@deepseek-ai/cordis'
 import { bindScopeParent } from '@deepseek-ai/dsh-scope'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'v
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { Runtime } from '../src/app/runtime.ts'
+import { loadConfigDir, writeConfigDir } from '../src/app/config-store.ts'
+import { defaultPrompts } from '../src/app/prompts.ts'
 import { jobRegistry } from './fixtures/host.ts'
 import { evalsHealth } from '../src/app/views/overview.ts'
 import { mandateInstructions } from '../src/executor/dsh.ts'
@@ -29,7 +31,6 @@ import { commentTrigger, githubChannel } from '../src/sources/github-trigger.ts'
 import { IM_WORDS } from '../src/infra/text.ts'
 import { observePull, pullOf } from '../src/sources/github-pull.ts'
 import { credentialHelper, workerGitConfig } from '../src/infra/environment.ts'
-import { policyHistory } from '../src/app/settings-history.ts'
 import { overview } from '../src/app/views/overview.ts'
 import { preview, readable } from '../src/app/views/text.ts'
 import { decisionList, search, threadDetail, threadList } from '../src/app/views/threads.ts'
@@ -49,9 +50,10 @@ let guards: Map<string, Guard>
 let restricts: Map<string, unknown[]>
 type HttpHandler = (req: unknown, res: unknown) => Promise<void>
 let http: HttpHandler
-async function api(method: string, path: string): Promise<{ status: number; body: unknown }> {
+async function api(method: string, path: string, body?: unknown): Promise<{ status: number; body: unknown }> {
   let status = 0, text = ''
-  const req = { method, url: `/orchestrator/api/${path}`, headers: { host: '127.0.0.1:3082', 'x-orchestrator-request': '1' } }
+  const chunks = body === undefined ? [] : [Buffer.from(JSON.stringify(body))]
+  const req = { method, url: `/orchestrator/api/${path}`, headers: { host: '127.0.0.1:3082', 'x-orchestrator-request': '1' }, async *[Symbol.asyncIterator]() { yield* chunks } }
   await http(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } })
   return { status, body: JSON.parse(text) }
 }
@@ -95,16 +97,29 @@ const subprocess = { spawn: vi.fn((spec: { argv: readonly string[] }) => {
 }) }
 /** Source account overrides for test setup; `feishu: null` disables the Feishu source. */
 interface Accounts { github?: Record<string, unknown>; feishu?: Record<string, unknown> | null }
-function seed(store: Store, accounts: Accounts = {}): void {
-  const settings = store.settings()
-  const { feishu: _feishu, ...others } = settings.sources
-  const feishu = accounts.feishu === null ? undefined : { ...settings.sources.feishu?.config, cli: BOT(), ...accounts.feishu }
-  store.saveSettings(SettingsSchema.parse({ ...settings, sources: { ...others, github: { enabled: true, config: { repository: 'acme/widgets', cli: AGENT(), ...accounts.github } }, ...feishu ? { feishu: { enabled: true, config: feishu } } : {} } }))
+function seedConfig(dir: string, accounts: Accounts = {}, extra?: Partial<ReturnType<typeof SettingsSchema.parse>>): void {
+  const configDir = join(dir, 'config')
+  const existing = existsSync(join(configDir, 'eval.yaml')) ? loadConfigDir(configDir) : undefined
+  const base = existing ? SettingsSchema.parse({ paused: false, ...existing.settings }) : SettingsSchema.parse({})
+  const merged = extra ? SettingsSchema.parse({ ...base, ...extra }) : base
+  const { feishu: _feishu, ...others } = merged.sources
+  const feishu = accounts.feishu === null ? undefined : { ...merged.sources.feishu?.config, cli: BOT(), ...accounts.feishu }
+  const next = SettingsSchema.parse({
+    ...merged,
+    sources: {
+      ...others,
+      github: { enabled: true, config: { repository: 'acme/widgets', cli: AGENT(), ...accounts.github } },
+      ...feishu ? { feishu: { enabled: true, config: feishu } } : {},
+    },
+  })
+  const { paused: _paused, ...configSettings } = next
+  if (accounts.feishu === null) rmSync(join(configDir, 'sources', 'feishu.yaml'), { force: true })
+  writeConfigDir(configDir, configSettings, existing?.prompts ?? defaultPrompts())
 }
 let restarts: ReturnType<typeof vi.fn<() => void>>
 async function restart(machine: Partial<Machine> = {}, accounts: Accounts = {}): Promise<Runtime> {
   await runtime.stop()
-  const store = new Store(join(directory, 'orchestrator.sqlite')); seed(store, accounts); store.close()
+  seedConfig(directory, accounts)
   const ctx = new Context()
   for (const [name, service] of Object.entries(services)) ctx.reflect.provide(name, service)
   runtime = new Runtime(ctx, testMachine({ stateDir: directory, ...machine }), restarts)
@@ -206,12 +221,17 @@ beforeEach(async () => {
   services = { connection: { requestRejection: () => undefined }, agents, llm: { resolveCallConfig: vi.fn(async value => value) }, sessionController: controller, sessionPersistence: { flush: vi.fn(async () => {}), open: vi.fn(async () => ({ read: async () => ({ events: [] }), [Symbol.asyncDispose]: async () => {} })) }, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }) }, permissionPresets: { set: () => {} }, subprocess, webServer: { host: '127.0.0.1', port: 3082, register: (route: { handler: HttpHandler }) => { http = route.handler; return () => {} } }, jobs: jobs.service }
   for (const [name, service] of Object.entries(services)) ctx.reflect.provide(name, service)
   for (const cli of [AGENT(), OTHER(), BOT()]) writeFileSync(cli, '#!/bin/sh\n', { mode: 0o755 })
-  const store = new Store(join(directory, 'orchestrator.sqlite')); seed(store); store.close()
+  seedConfig(directory, { feishu: { chats: [{ chatId: CHAT, listen: 'all' }], directMessages: true } }, {
+    eval: { mode: 'auto', timeoutSeconds: 120, model: null },
+    policy: {
+      rules: SettingsSchema.parse({}).policy.rules,
+      sources: { feishu: { allowed: [{ id: MEMBER, name: 'Alice' }], syncChat: CHAT, admission: {} }, github: { allowed: [{ id: 'alice' }], admission: {} } },
+    },
+  })
   runtime = new Runtime(ctx, testMachine({ stateDir: directory }), restarts)
   await runtime.ready
   // Source kinds are normally registered by plugins that are not loaded in unit tests.
   runtime.sources.register(feishuKind); runtime.sources.register(githubKind)
-  runtime.store.saveSettings({ ...runtime.store.settings(), policy: { ...runtime.store.settings().policy, sources: { feishu: { allowed: [{ id: MEMBER, name: 'Alice' }], syncChat: CHAT }, github: { allowed: [{ id: 'alice' }] } } }, eval: { ...runtime.store.settings().eval, mode: 'auto' }, sources: { github: { enabled: true, config: { repository: 'acme/widgets', cli: AGENT() } }, feishu: { enabled: true, config: { cli: BOT(), chats: [{ chatId: CHAT, listen: 'all' }], directMessages: true } } } })
   deliveries.mockClear()
 })
 afterEach(async () => { expect(controller.prompt).not.toHaveBeenCalled(); await runtime?.stop(); vi.restoreAllMocks(); rmSync(directory, { recursive: true, force: true }) })
@@ -616,13 +636,13 @@ it('records each settings save with its policy change and the open tickets told 
   const policy = runtime.store.settings().policy
   await runtime.settings.save('policy', { ...policy, sources: { ...policy.sources, feishu: { ...policy.sources.feishu!, allowed: [...policy.sources.feishu!.allowed, { id: 'ou_bob', name: 'Bob' }] } } }, runtime.store.blockRevision('policy'), 'panel')
   await expect(runtime.settings.save('executor', settings.executor, 0, 'panel')).rejects.toThrow('Settings changed')
-  const history = policyHistory(runtime.store, runtime.sources, policyVersion(runtime.store.settings()))
-  expect(history.items.slice(0, 3)).toEqual([
-    // Another sender on the list bears on no open ticket, so none is told.
-    expect.objectContaining({ source: 'panel', block: 'policy', policyChanged: true, notified: [], changes: [expect.objectContaining({ source: 'feishu', field: 'allowed', part: true })] }),
-    expect.objectContaining({ source: 'panel', block: 'source:feishu', policyChanged: false, notified: [], changes: [{ code: 'sourceField', source: 'feishu', field: 'directMessages', from: true, to: false }] }),
-    expect.objectContaining({ source: 'panel', block: 'executor', policyChanged: false, notified: [], changes: [{ code: 'maxWorkers', from: 3, to: 5 }] }),
-  ])
+  // Each save persisted its updated YAML file to configDir without recording SQLite history.
+  const disk = loadConfigDir(join(directory, 'config')).settings
+  expect(disk.executor.maxWorkers).toBe(5)
+  expect(disk.sources.feishu!.config.directMessages).toBe(false)
+  expect(disk.policy.sources.feishu!.allowed).toContainEqual({ id: 'ou_bob', name: 'Bob' })
+  expect(runtime.store.get(KV.settings.revision)).toBeUndefined()
+  expect(ticket.id).toBeTruthy()
 })
 
 it('refuses an accept through orchestrator_route for inferred candidates so proactive work always goes through Eval', async () => {
@@ -657,23 +677,23 @@ it('syncs the Feishu part of the Policy from its sync chat in place, and keeps t
   expect(runtime.health['sync:feishu']).toMatchObject({ state: 'error', detail: expect.stringContaining('rate limited') })
 })
 
-it('describes rule edits in the Policy history and skips Policy syncs that change nothing', async () => {
+it('persists rule edits to policy.yaml and skips Policy syncs that change nothing', async () => {
   const settings = runtime.store.settings()
-  const revision = () => runtime.store.get('settings-revision') as number
-  const before = revision()
+  const before = runtime.store.blockRevision('policy')
   // The sync chat lists exactly the allowed users already, so nothing is saved.
   await runtime.settings.sync('feishu')
-  expect(revision()).toBe(before)
+  expect(runtime.store.blockRevision('policy')).toBe(before)
   await runtime.settings.save('policy', { ...runtime.store.settings().policy, rules: [{ ...settings.policy.rules[0]!, name: '文案' }, { ...settings.policy.rules[1]!, enabled: false }, { id: 'docs', name: '文档', enabled: true, instruction: 'x' }] }, runtime.store.blockRevision('policy'), 'panel')
-  expect(policyHistory(runtime.store, runtime.sources, policyVersion(runtime.store.settings())).items[0]!.changes).toEqual([{ code: 'ruleRenamed', from: 'Copy fixes', to: '文案' }, { code: 'ruleDisabled', name: 'Visual fixes' }, { code: 'ruleAdded', name: '文档' }])
+  expect(runtime.store.blockRevision('policy')).toBe(before + 1)
+  expect(loadConfigDir(join(directory, 'config')).settings.policy.rules.map(rule => [rule.name, rule.enabled])).toEqual([['文案', true], ['Visual fixes', false], ['文档', true]])
 })
 
-it('records an admission table change in the Policy history as one line for its Source, with a new Policy version', async () => {
+it('persists an admission table change to policy.yaml with a new Policy version', async () => {
   const policy = runtime.store.settings().policy
   const version = policyVersion(runtime.store.settings())
   await runtime.settings.save('policy', { ...policy, sources: { ...policy.sources, feishu: { ...policy.sources.feishu!, admission: { [CHAT]: { unlistedAddressed: 'explicit' } } } } }, runtime.store.blockRevision('policy'), 'panel')
   expect(policyVersion(runtime.store.settings())).not.toBe(version)
-  expect(policyHistory(runtime.store, runtime.sources, policyVersion(runtime.store.settings())).items[0]!.changes).toEqual([{ code: 'sourceAdmission', source: 'feishu', part: true }])
+  expect(loadConfigDir(join(directory, 'config')).settings.policy.sources.feishu!.admission).toEqual({ [CHAT]: { unlistedAddressed: 'explicit' } })
 })
 
 it('retries only a failed, blocked or undelivered ticket with a new assignment, and finds tickets by title in search, and reports unavailable Evals as a problem', async () => {
@@ -754,7 +774,7 @@ it('counts every step of the day\'s flow over the same arriving messages and lis
 it('queues a requeued trigger visibly and tells the orchestrator', async () => {
   const stranger = commentTrigger({ id: 3, body: 'looks wrong', user: { login: 'someone' }, html_url: 'https://github.com/acme/widgets/pull/8#issuecomment-3', created_at: '2026-09-09T00:00:00Z' }, { number: 8, isPr: true }, 'conversation', 'agent-bot')
   await receive(stranger)
-  runtime.store.saveSettings({ ...runtime.store.settings(), paused: true })
+  runtime.store.setPaused(true)
   expect(runtime.engine.reevaluate(stranger.id)).toBe(true)
   expect(threadDetail(viewsOf(runtime), 'github:8', undefined, 50)!.timeline[0]!.disposition).toMatchObject({ queued: true })
   await vi.waitFor(() => expect(agents.get(runtime.masterId)!.inject).toHaveBeenCalled())
@@ -983,7 +1003,7 @@ it('writes worker shims and the agent environment from the configuration only, a
   const bin = join(directory, 'worker-bin')
   expect(readdirSync(bin).sort()).toEqual(['gh', 'lark-cli'])
   expect(readFileSync(join(bin, 'lark-cli'), 'utf8')).toContain(`exec '${BOT()}'`)
-  runtime.store.saveSettings({ ...runtime.store.settings(), executor: { ...runtime.store.settings().executor, blockedCommands: ['personal-gh'] } })
+  runtime.store.saveBlock('executor', { ...runtime.store.settings(), executor: { ...runtime.store.settings().executor, blockedCommands: ['personal-gh'] } })
   const next = await restart({}, { feishu: null })
   await next.ready
   expect(readdirSync(bin).sort()).toEqual(['gh', 'lark-cli', 'personal-gh'])
@@ -1039,26 +1059,23 @@ it('tells both roles the execution environment through a generated prompt sectio
   expect(Object.keys(next.prompts.preview(next.prompts.current().config).skills)).not.toContain('feishu')
 })
 
-it('lets a worker read the prompt version it works under and the ones it worked under before, also after a restart, and no other', async () => {
+it('lets a worker read the current prompt version, updates skills live on save, and reloads saved prompt files on restart', async () => {
   const { sessionId } = await acceptedTicket()
   const save = () => { const { config, revision } = runtime.prompts.current(); return runtime.prompts.save({ ...config, delivery: `${config.delivery}.` }, revision, 'panel').revision }
-  // A model request reads the system prompt, which binds the Session to the version current then.
   const request = () => sections.get(sessionId)!.text({ signal: new AbortController().signal })
   const read = (resource: string) => runTool(sessionId, 'orchestrator_read', { resource })
   const first = save(), second = save()
   request()
   await expect(read(`prompts/${first}`)).rejects.toThrow('inaccessible prompt version')
-  const third = save()
-  // Until its next request it works under the version it read; after it, it may still read that one.
   expect(await read('prompts/current')).toMatchObject({ resource: `prompts/${second}` })
+  const third = save()
   request()
   expect(await read('prompts/current')).toMatchObject({ resource: `prompts/${third}` })
-  expect(await read(`prompts/${second}`)).toMatchObject({ resource: `prompts/${second}` })
   expect(runtime.sessions.status().sessions).toContainEqual({ sessionId, revision: third })
+  const savedDelivery = runtime.prompts.current().config.delivery
   const next = await restart()
   await next.ready
-  expect([next.sessions.promptVersion(sessionId).revision, next.sessions.mayRead(sessionId, second), next.sessions.mayRead(sessionId, first)])
-    .toEqual([third, true, false])
+  expect(next.prompts.current().config.delivery).toBe(savedDelivery)
 })
 
 it('passes team text with template braces to every Session literally, without reading them as prompt variables', async () => {
@@ -1086,7 +1103,7 @@ it('leaves auto-merge to the delivery requirements, with the agent\'s own gh and
 })
 
 it('runs the prepare command once for a new ticket, under the execution root with the ticket\'s environment, and fails the ticket with its output', async () => {
-  const prepare = (command: string) => runtime.store.saveSettings({ ...runtime.store.settings(), executor: { ...runtime.store.settings().executor, prepare: command } })
+  const prepare = (command: string) => runtime.store.saveBlock('executor', { ...runtime.store.settings(), executor: { ...runtime.store.settings().executor, prepare: command } })
   const runs = () => subprocess.spawn.mock.calls.map(([spec]) => spec as { argv: string[]; cwd: string; env?: Record<string, string> }).filter(spec => spec.argv[0] === 'sh')
   prepare('git -C /srv/widgets worktree add "$DSH_SUPERAGENT_DIR" -b "agent/$DSH_SUPERAGENT_NAME"')
   const { ticket } = await acceptedTicket()
@@ -1111,7 +1128,7 @@ it('counts a ticket whose directory the host prepared before prepare commands ex
   // A ticket from before prepare commands has its worktree.
   const stored = runtime.store.tickets.get(ticket.id)!
   runtime.store.tickets.save({ ...stored, execution: { ...stored.execution!, directory } })
-  runtime.store.saveSettings({ ...runtime.store.settings(), executor: { ...runtime.store.settings().executor, prepare: 'exit 1' } })
+  runtime.store.saveBlock('executor', { ...runtime.store.settings(), executor: { ...runtime.store.settings().executor, prepare: 'exit 1' } })
   subprocess.spawn.mockClear()
   await runtime.engine.retryTicket(ticket.id)
   await runtime.idle()
@@ -1281,13 +1298,13 @@ it('drops a message only when its conversation is gone or not listened to, newes
   expect(runtime.store.replyStatus('gone-reply')).toBe('dropped')
   expect(runtime.store.replyStatus('failing-reply')).toBe('pending')
   const settings = runtime.store.settings(), feishuSource = settings.sources.feishu!
-  runtime.store.saveSettings({ ...settings, sources: { ...settings.sources, feishu: { ...feishuSource, enabled: false } } })
+  runtime.store.saveBlock('source:feishu', { ...settings, sources: { ...settings.sources, feishu: { ...feishuSource, enabled: false } } })
   queue('off-reply', { ...channel.address, messageId: 'om_9' })
   queue('ignored-reply', { chatId: 'oc_elsewhere', messageId: 'om_10' })
   await runtime.sendReplies()
   expect([runtime.store.replyStatus('off-reply'), runtime.store.replyStatus('ignored-reply')]).toEqual(['pending', 'pending'])
   // Once the Source is on again, the messages that waited go out or are dropped when they are tried again, after 5 seconds.
-  runtime.store.saveSettings(settings)
+  runtime.store.saveBlock('source:feishu', settings)
   vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 5000 })
   try { await runtime.sendReplies() } finally { vi.useRealTimers() }
   expect([runtime.store.replyStatus('off-reply'), runtime.store.replyStatus('ignored-reply')]).toEqual(['sent', 'dropped'])
@@ -1320,8 +1337,8 @@ it('refuses a settings save with an unknown model or a Source kind that is not i
   expect(await request('PUT', 'settings/eval', { value: evalBlock, revision: runtime.store.blockRevision('eval') }))
     .toMatchObject({ status: 400, body: { code: 'modelUnavailable', values: { block: 'eval', error: 'unknown provider nowhere' } } })
   const stored = runtime.store.settings()
-  runtime.store.saveSettings({ ...stored, sources: { ...stored.sources, slack: { enabled: false, config: {} } } })
-  expect(await request('PUT', 'settings/source:slack', { value: { enabled: true, config: {} }, revision: 0 }))
+  runtime.store.saveBlock('source:slack', { ...stored, sources: { ...stored.sources, slack: { enabled: false, config: {} } } })
+  expect(await request('PUT', 'settings/source:slack', { value: { enabled: true, config: {} }, revision: runtime.store.blockRevision('source:slack') }))
     .toMatchObject({ status: 400, body: { code: 'sourceNotInstalled', values: { source: 'slack' } } })
   const huge = { ...runtime.prompts.current().config, delivery: 'x'.repeat(runtime.machine.promptMaxChars.get()) }
   expect(await request('POST', 'prompts/preview', huge)).toMatchObject({ status: 400, body: { code: 'promptTooLong' } })
@@ -1329,7 +1346,6 @@ it('refuses a settings save with an unknown model or a Source kind that is not i
   // An override of a part this version does not have is refused, not missing.
   expect(await request('PUT', 'prompts', { config: { ...runtime.prompts.current().config, overrides: { 'runtime/nothing': { text: 'x' } } },
     baseRevision: runtime.prompts.current().revision })).toMatchObject({ status: 400, body: { code: 'unknownPromptPart' } })
-  expect(await request('GET', 'prompts?revision=99')).toMatchObject({ status: 404, body: { code: 'unknownPromptRevision' } })
   expect(await request('GET', 'threads/%E0%A4%A')).toEqual({ status: 400, body: { error: 'A path segment has a malformed escape' } })
 })
 
@@ -1586,7 +1602,7 @@ it('runs a launch that fails for a passing reason again on the launch backoff th
   }
   // A prepare command whose output names a passing failure is not run again on its own.
   const runs = () => subprocess.spawn.mock.calls.filter(([spec]) => (spec as { argv: string[] }).argv[0] === 'sh').length
-  runtime.store.saveSettings({ ...runtime.store.settings(), executor: { ...runtime.store.settings().executor, prepare: 'exit 3' } })
+  runtime.store.saveBlock('executor', { ...runtime.store.settings(), executor: { ...runtime.store.settings().executor, prepare: 'exit 3' } })
   answers['sh -c exit 3'] = new Error('fatal: unable to access: The requested URL returned error: 503')
   const before = runs()
   const prepared = await acceptedTicket(feishu('40', '@bot 修 prepare', { root_id: undefined }))
@@ -1605,7 +1621,7 @@ it('runs a launch that fails for a passing reason again on the launch backoff th
 })
 
 it('launches a queued Assignment once when the host resumes, and gives a failed launch\'s slot back', async () => {
-  runtime.store.saveSettings({ ...runtime.store.settings(), executor: { ...runtime.store.settings().executor, maxWorkers: 1, prepare: 'exit 3' } })
+  runtime.store.saveBlock('executor', { ...runtime.store.settings(), executor: { ...runtime.store.settings().executor, maxWorkers: 1, prepare: 'exit 3' } })
   answers['sh -c exit 3'] = new Error('fatal: no such clone')
   const failed = await acceptedTicket(feishu('50', '@bot 修 一', { root_id: undefined }))
   await runtime.idle()
@@ -1627,18 +1643,26 @@ it('launches a queued Assignment once when the host resumes, and gives a failed 
   expect(launches()).toBe(1)
 })
 
-it('shows the settings history when one revision holds values its Source kind no longer accepts, without that revision\'s changes', async () => {
-  const settings = runtime.store.settings()
-  await runtime.settings.save('executor', { ...settings.executor, maxWorkers: 4 }, runtime.store.blockRevision('executor'), 'panel')
-  await runtime.settings.save('executor', { ...runtime.store.settings().executor, maxWorkers: 5 }, runtime.store.blockRevision('executor'), 'panel')
-  // A revision the migration left as an earlier version wrote it, which the Feishu kind's schema rejects.
-  const revision = runtime.store.get(KV.settings.revision)!
-  const stored = runtime.store.get(KV.settings.version(revision - 1))!
-  runtime.store.set(KV.settings.version(revision - 1), { ...stored, settings: { ...stored.settings,
-    sources: { ...stored.settings.sources, feishu: { enabled: true, config: { readPageSize: 'many' } } } } })
-  const history = policyHistory(runtime.store, runtime.sources, policyVersion(runtime.store.settings()))
-  expect(history.items.slice(0, 2)).toEqual([expect.objectContaining({ revision, changes: null }), expect.objectContaining({ revision: revision - 1, changes: null })])
-  expect(history.items[2]).toMatchObject({ revision: revision - 2 })
+it('enforces read-only mode on settings, prompts, tools, and policy sync while keeping operational pause working', async () => {
+  const next = await restart({ configReadOnly: true })
+  await next.ready
+  next.sources.register(feishuKind); next.sources.register(githubKind)
+  const settings = next.store.settings()
+  expect((await api('GET', 'settings')).body).toMatchObject({ config: { dir: join(directory, 'config'), readOnly: true, readOnlyReason: 'configured' } })
+  expect(await api('PUT', 'settings/executor', { value: { ...settings.executor, maxWorkers: 5 }, revision: 0 }))
+    .toMatchObject({ status: 403, body: { code: 'configReadOnly' } })
+  expect(await api('PUT', 'prompts', { config: next.prompts.current().config, baseRevision: 0 }))
+    .toMatchObject({ status: 403, body: { code: 'configReadOnly' } })
+  expect(await api('POST', 'policy-sync/feishu'))
+    .toMatchObject({ status: 403, body: { code: 'configReadOnly' } })
+  await expect(runTool(next.masterId, 'orchestrator_settings_save', { block: 'executor', value: { ...settings.executor, maxWorkers: 5 }, revision: 0 }))
+    .rejects.toThrow(new UserError('configReadOnly'))
+  expect(next.settings.syncable()).toEqual([])
+  // Operational pause/resume persists in SQLite and keeps working in read-only mode.
+  expect(await api('POST', 'executor/pause', { paused: true })).toEqual({ status: 200, body: { paused: true } })
+  expect(next.store.paused()).toBe(true)
+  expect(await runTool(next.masterId, 'orchestrator_settings_save', { block: 'pause', value: { paused: false }, revision: 0 })).toEqual({ paused: false })
+  expect(next.store.paused()).toBe(false)
 })
 
 it('restarts a worker whose shell job the host stop ended with the recovery note, as a worker mid-work', async () => {

@@ -7,8 +7,6 @@ import { environmentLines, type Variable } from './execution-environment.ts'
 import { promptsNotice } from './notices.ts'
 import type { Sessions } from './sessions.ts'
 import type { Store } from './store.ts'
-import { Versions } from './versions.ts'
-import { KV } from '../kv.ts'
 
 /** Prompt sections the team writes; the built-in parts follow dsh-superagent's text until the team overrides them. */
 export const TEAM_SECTIONS = ['communication', 'scope', 'delivery'] as const
@@ -129,15 +127,16 @@ export interface DefaultChange { part: string; base?: string; previous?: string;
  */
 export class PromptConflict extends Error {}
 /**
- * Stores numbered prompt configurations in `Store` via `Versions` and composes role system prompts and skills with the execution environment.
- * `Sessions` reads the composed prompts and skills for orchestrator and worker runs, while management routes and tools validate, preview, and save revisions through it.
+ * Manages the active prompt configuration backed by `ConfigStore` (or in-memory state in standalone tests),
+ * composes role system prompts and skills with the execution environment, and enforces read-only and panel-only guards.
  */
 export class Prompts {
-  private readonly versions: Versions<PromptVersion>
+  private memoryConfig: PromptConfig = defaultPrompts()
+  private memoryRevision = 0
   constructor(private readonly store: Store, private readonly maxChars: () => number, private readonly environment: () => Variable[] | undefined,
-    private readonly feishu: () => boolean) {
-    this.versions = new Versions(store, KV.prompts.revision, KV.prompts.version)
-  }
+    private readonly feishu: () => boolean) {}
+  /** Returns whether prompt writes are disabled (read-only mode). */
+  readOnly(): boolean { return this.store.config?.readOnly ?? false }
   /** A role's prompt; the main Session's Policy section follows the settings as they are now, at each model request. */
   compose(config: PromptConfig, role: Role, variables = this.environment()): string {
     return composePrompt(config, role, environmentSection(config, variables), role === 'orchestrator' ? policySection(this.store.settings(), config) : undefined)
@@ -147,14 +146,9 @@ export class Prompts {
     return [...this.feishu() ? ['feishu'] : [], 'github', ...Object.keys(config.skills)].map(name => [name, composeSkill(config, name)])
   }
   current(): PromptVersion {
-    const revision = this.versions.revision()
-    return revision ? this.version(revision) : { revision: 0, previousRevision: null, savedAt: '', source: 'defaults', config: defaultPrompts() }
-  }
-  /** Reads a revision by number; revision 0 resolves to built-in defaults before the first save persists it. */
-  version(revision: number): PromptVersion {
-    const version = this.versions.get(revision) ?? (revision === 0 && this.versions.revision() === 0 ? this.current() : undefined)
-    if (!version) throw new UserError('unknownPromptRevision', { revision: String(revision) })
-    return version
+    const config = this.store.config ? this.store.config.prompts() : this.memoryConfig
+    const revision = this.store.config ? this.store.config.promptRevision() : this.memoryRevision
+    return { revision, previousRevision: revision > 0 ? revision - 1 : null, savedAt: '', source: this.store.config ? 'config' : 'defaults', config }
   }
   /**
    * Parse a configuration: an override names a built-in part, holds text and keeps its template's placeholders, and records the
@@ -180,16 +174,15 @@ export class Prompts {
     return result
   }
   /**
-   * The overrides of `config` whose built-in part changed since the team edited it, by the `base` they were edited from, each
-   * with the built-in text of that base when this installation kept it, and those of a part this version no longer has.
+   * The overrides of `config` whose built-in part changed since the team edited it, by the `base` they were edited from,
+   * and those of a part this version no longer has.
    */
   defaultChanged(config: PromptConfig): DefaultChange[] {
     return Object.entries(config.overrides ?? {}).flatMap(([part, { base }]): DefaultChange[] => {
       const now = builtInPart(part)
       if (!now) return [{ part, ...base === undefined ? {} : { base }, removed: true as const }]
       if (base === undefined || base === builtInBase(now.text)) return []
-      const previous = this.store.get(KV.prompts.builtIn(base))
-      return [{ part, base, ...previous === undefined ? {} : { previous } }]
+      return [{ part, base }]
     })
   }
   preview(value: unknown) {
@@ -200,40 +193,14 @@ export class Prompts {
       skills: Object.fromEntries(this.skills(config)), scope: 'Team sections, skills, and overrides of built-in parts, which follow their built-in text until overridden. Workers additionally inherit the host prompt and repository AGENTS.md. Prompt text changes what the agents are told, not what dsh-superagent allows: tool permissions, the gate and account wrappers stay.' }
   }
   save(value: unknown, baseRevision: number, source: SettingsOrigin): PromptVersion {
+    if (this.readOnly()) throw new UserError('configReadOnly')
     if (source !== 'panel') throw new UserError('panelOnlyPrompts')
+    const previous = this.current()
+    if (previous.revision !== baseRevision) throw new PromptConflict(`Prompt version changed to ${previous.revision}; compare the latest version before saving`)
     const config = this.validate(value)
-    return this.store.atomic(() => {
-      const previous = this.current()
-      if (previous.revision !== baseRevision) throw new PromptConflict(`Prompt version changed to ${previous.revision}; compare the latest version before saving`)
-      // Persist the built-in defaults as revision 0 before recording the first custom revision.
-      if (previous.revision === 0 && !this.versions.get(0)) this.versions.keep(previous)
-      // The built-in text each override was edited from, kept to show what an upgrade changed in it.
-      for (const [part, { base }] of Object.entries(config.overrides ?? {})) {
-        const text = builtInParts()[part as PartKey].text
-        if (base === builtInBase(text) && this.store.get(KV.prompts.builtIn(base)) === undefined) this.store.set(KV.prompts.builtIn(base), text)
-      }
-      return this.versions.save(revision => ({ revision, previousRevision: previous.revision, savedAt: new Date().toISOString(), source, config }))
-    })
-  }
-  history(offset = 0, limit = 20) {
-    const current = this.current()
-    const revisions = Array.from({ length: Math.min(limit, Math.max(0, current.revision + 1 - offset)) }, (_, i) => {
-      const version = current.revision - offset - i === 0 && current.revision === 0 ? current : this.version(current.revision - offset - i)
-      const { config, ...summary } = version
-      const previous = version.previousRevision === null ? undefined : this.versions.get(version.previousRevision)?.config
-      // Pre-team-section revisions are not comparable field-by-field.
-      const legacy = version.legacy || (version.previousRevision !== null && this.versions.get(version.previousRevision)?.legacy)
-      if (legacy) return { ...summary, changed: ['legacy'] }
-      const entries = (value: PromptConfig) => ({ communication: value.communication, scope: value.scope, delivery: value.delivery,
-        ...Object.fromEntries(Object.entries(value.skills).map(([name, text]) => ['skill/' + name, text])),
-        // An override changes with its text or with the built-in text it was edited from.
-        ...Object.fromEntries(Object.entries(value.overrides ?? {}).map(([part, override]) => [part, JSON.stringify(override)])) })
-      const before = previous ? entries(previous) : {}
-      const after = entries(config)
-      const changed = previous ? [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(name => (before as Record<string, string>)[name] !== (after as Record<string, string>)[name]) : []
-      return { ...summary, changed }
-    })
-    return { revisions, next_offset: offset + revisions.length <= current.revision ? offset + revisions.length : null }
+    const revision = this.store.config ? this.store.config.savePrompts(config) : ++this.memoryRevision
+    if (!this.store.config) this.memoryConfig = config
+    return { revision, previousRevision: previous.revision, savedAt: new Date().toISOString(), source, config }
   }
 }
 /** Save a new prompt revision and notify the main Session when the change originated outside its own tool call. */

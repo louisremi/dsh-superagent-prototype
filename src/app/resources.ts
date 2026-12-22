@@ -60,7 +60,7 @@ export const resourceGrammar = (executor: boolean): string => RESOURCES.filter(r
 export interface ResourceHost {
   readonly store: Pick<Store, 'get' | 'settings' | 'triggers' | 'tickets' | 'threads' | 'read' | 'decisions' | 'replyStatus'>
   readonly pages: TextCache
-  readonly prompts: Pick<Prompts, 'current' | 'version' | 'history' | 'skills' | 'defaultChanged'>
+  readonly prompts: Pick<Prompts, 'current' | 'skills' | 'defaultChanged'>
   readonly commands: Commands
   readonly masterId: string
   readonly context: Context
@@ -158,29 +158,26 @@ const ROUTES: readonly Route[] = [
   ['settings/', read => text(read, JSON.stringify(main(read).settings.block(read.rest)))],
   ['prompts', read => {
     const host = main(read), current = host.prompts.current(), status = host.sessions.status()
-    const history = host.prompts.history(read.offset, Math.min(read.limit ?? 20, 50)), skills = host.prompts.skills(current.config).map(([name]) => name)
+    const skills = host.prompts.skills(current.config).map(([name]) => name)
     // The built-in parts whose text changed since the team overrode them, and those this version no longer has, which the
     // panel shows and the next save drops.
     const changes = host.prompts.defaultChanged(current.config)
     const changed = changes.filter(item => !item.removed).map(item => item.part)
     const removed = changes.filter(item => item.removed).map(item => item.part)
-    return { revision: status.revision, read: `prompts/${current.revision}`, notification_pending: status.notificationPending,
+    return { revision: status.revision, read: 'prompts/current', notification_pending: status.notificationPending,
       ...changed.length ? { default_changed: changed } : {}, ...removed.length ? { removed_parts: removed } : {},
       sessions: status.sessions.map(session => ({ session_id: session.sessionId, revision: session.revision })),
       skills: { built_in: skills.filter(name => !(name in current.config.skills)).map(name => `dsh-superagent-${name}`),
-        team: Object.keys(current.config.skills).map(name => `dsh-superagent-${name}`) },
-      items: history.revisions.map(({ previousRevision, savedAt, ...version }) =>
-        ({ ...version, previous_revision: previousRevision, saved_at: savedAt })),
-      next_offset: history.next_offset }
+        team: Object.keys(current.config.skills).map(name => `dsh-superagent-${name}`) } }
   }],
-  // A worker Session may read only its current prompt revision and revisions it previously ran under.
   ['prompts/', read => {
     const { host, resource, rest, sessionId, ticketId } = read
     const prompts = host.prompts
     const bound = host.promptVersion(sessionId)
     const parts = () => Object.fromEntries(Object.entries(builtInParts()).map(([key, part]) => [key, part.text]))
+    const current = prompts.current()
     const version = rest === 'current' ? bound : rest === 'defaults' && !ticketId ? { revision: 0, config: defaultPrompts(), parts: parts() }
-      : /^\d+$/.test(rest) ? (Number(rest) === 0 && prompts.current().revision === 0 ? prompts.current() : prompts.version(Number(rest))) : undefined
+      : /^\d+$/.test(rest) && Number(rest) === current.revision ? current : undefined
     if (!version || (ticketId && !host.mayRead(sessionId, version.revision))) throw new Error('Unknown or inaccessible prompt version')
     return text({ ...read, resource: rest === 'current' ? `prompts/${version.revision}` : resource }, JSON.stringify(version))
   }],

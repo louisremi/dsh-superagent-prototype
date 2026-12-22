@@ -115,7 +115,7 @@ it('adds, copies, renames, disables and deletes rules in Policy without touching
   expect(server.requests.filter(request => request.method === 'PUT').map(request => request.path)).toEqual(['settings/policy'])
 })
 
-it('shows the current Policy version once, explains what makes it up, and opens a Mandate\'s version in the Policy history', async () => {
+it('shows the current Policy version once, explains what makes it up, and navigates to Eval settings from a Mandate\'s version', async () => {
   await mount()
   await click(zh['tab.eval'])
   await click(find(zh['tab.settings'], '.dt-status-head button'))
@@ -129,9 +129,7 @@ it('shows the current Policy version once, explains what makes it up, and opens 
   expect(tab(zh['tab.settings']).getAttribute('aria-selected')).toBe('true')
   expect(document.querySelector('.dt-settings-link[aria-current="page"]')?.textContent).toBe(zh['term.eval'])
   await settle()
-  // The history opens at the save that made the version, and lists versions that Source saves made too.
-  expect(document.querySelector('.dt-highlight')?.textContent).toContain('生成策略版本 abcdef12')
-  expect(text()).toContain('生成策略版本 98765432')
+  expect(all('.dt-lv')[0]!.textContent).toBe('策略版本 abcdef12')
 })
 
 it('sets the Feishu admission table per receiving scope, offering only the cells a scope can receive, and warns when anyone may originate work', async () => {

@@ -1,14 +1,14 @@
-/** Shared settings context, block draft hook, form controls, Source schema field renderer, and configuration history. */
+/** Shared settings context, block draft hook, read-only banner, form controls, and Source schema field renderer. */
 import { cloneElement, createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement,
   type ReactNode } from 'react'
 import type { ApiResponse } from '../app/api.ts'
 import type { FieldSpec, Localized } from '../sources/kind.ts'
-import { usePoll, type HistoryView, type Settings, type SettingsView, type SourceView } from './api.ts'
-import { Button, DisclosureRow, Icon, InfoTip, Input, SegmentedControl, Switch } from './controls.tsx'
+import { usePoll, type Settings, type SettingsView } from './api.ts'
+import { Button, Icon, InfoTip, Input, SegmentedControl, Switch } from './controls.tsx'
 import { useDraft } from './draft.tsx'
 import { useAction, usePanel, usePanelData } from './provider.tsx'
 import { settingsRoute } from './route.ts'
-import { errorText, localized, valueLabel, when, type T } from './text.ts'
+import { errorText, localized } from './text.ts'
 import { Hint, LoadState } from './widgets.tsx'
 
 /** Parse a numeric input string, returning `null` when empty so the server rejects blank required numbers instead of coercing to 0. */
@@ -103,61 +103,12 @@ export function ModelField({ id, value, onChange }: { id: string; value: RoleMod
   </div>
 }
 
-type HistoryChange = NonNullable<HistoryView['items'][number]['changes']>[number]
-function changeText(t: T, change: HistoryChange, sources: SourceView[]): string {
-  const source = sources.find(item => item.id === change.source)
-  const field = (change.part ? source?.policy?.fields : source?.fields)?.find(item => item.key === change.field)
-  const shown = (value: unknown) => value === undefined || value === null || value === '' ? t('unsetValue') : typeof value === 'boolean'
-    ? t(value ? 'yes' : 'no')
-    : change.code === 'mode' ? valueLabel(t, 'mode', String(value)) : String(value)
-  return t(`change.${change.code}`,
-    { items: (change.items ?? []).map(item => source?.labels[item] ?? item).join(t('listSeparator')),
-    from: shown(change.from), to: shown(change.to), name: change.name ?? '', source: source ? localized(t, source.title)
-      : change.source ?? '',
-    field: field ? localized(t, field.label) : change.field ?? '' })
-}
-/**
- * Collapsible revision history for the specified settings blocks, optionally including all Policy-changing saves.
- * Revisions saved before per-block tracking existed have no `block` and appear under `policy`.
- */
-export function ConfigHistory({ blocks, versions, focus }: { blocks: string[]; versions?: boolean; focus?: string }) {
-  const { t, call } = usePanel()
-  const { settings } = useSettings()
-  const { sources } = settings
-  const [open, setOpen] = useState(!!focus)
-  const [data, setData] = useState<HistoryView>()
-  const [error, setError] = useState<string>()
-  const revisions = JSON.stringify([Object.values(settings.blocks).map(block => block.revision), sources.map(source => source.revision)])
-  useEffect(() => { if (open) call('GET policy/history').then(setData, failure => setError(errorText(failure))) }, [open, call, revisions])
-  const listed = (block: string | undefined) => block ? blocks.some(item => item === block || (item.endsWith(':')
-    && block.startsWith(item))) : blocks.includes('policy')
-  const items = data?.items.filter(item => (versions && item.policyChanged) || listed(item.block)) ?? []
-  // Match the oldest save that produced the focused Policy version (where that version originated).
-  const target = focus ? items.filter(item => item.policyChanged && item.policyVersion.startsWith(focus)).at(-1) : undefined
-  const scroll = (element: HTMLLIElement | null) => { if (element
-    && !element.dataset.scrolled) { element.dataset.scrolled = '1'; element.scrollIntoView?.({ block: 'center' }) } }
-  return <DisclosureRow icon={<Icon name="history" />} title={t('configHistory')} open={open} onToggle={() => setOpen(!open)}>
-    <div className="dt-disclosure-body">
-      {error && <p className="dt-error">{error}</p>}
-      {data && <>
-        <Hint>{t('historyIntro')}</Hint>
-        {focus && !target && <Hint>{t('policyVersionUnrecorded', { version: focus.slice(0, 8) })}</Hint>}
-        {items.length ? <ul className="dt-timeline">{items.map(item => <li key={item.revision} className={item === target
-          ? 'dt-event dt-highlight' : 'dt-event'}
-          ref={item === target ? scroll : undefined}>
-          <div className="dt-row-title">{t('historyItem', { revision: item.revision, source: valueLabel(t, 'historySource',
-            item.source) })}</div>
-          <div className="dt-event-foot">{when(item.savedAt, t('lang'))}{item.policyChanged && <> · {t('historyPolicyChanged',
-            { version: item.policyVersion.slice(0, 8) })}</>}</div>
-          {item.changes === null ? <Hint>{t('historyNoBaseline')}</Hint> : item.changes.length
-            ? <ul className="dt-changes">{item.changes.map((change, index) => <li key={index}>{changeText(t, change, sources)}</li>)}</ul>
-              : <Hint>{t('historyNoChanges')}</Hint>}
-          {item.notified.length > 0 && <Hint>{t('historyNotified', { count: item.notified.length,
-            titles: item.notified.map(ticket => ticket.title).join(t('listSeparator')) })}</Hint>}
-        </li>)}</ul> : <Hint>{t('historyEmpty')}</Hint>}
-      </>}
-    </div>
-  </DisclosureRow>
+/** Banner shown across file-backed settings pages when `configDir` is configured read-only or not writable. */
+export function ReadOnlyBanner({ config }: { config: SettingsView['config'] }) {
+  const { t } = usePanel()
+  if (!config.readOnly) return null
+  const key = config.readOnlyReason === 'unwritable' ? 'configReadOnlyUnwritable' : 'configReadOnlyConfigured'
+  return <p className="dt-banner" role="status">{t(key, { dir: config.dir })}</p>
 }
 
 type Row = Record<string, string>

@@ -72,6 +72,14 @@ export function DeploymentPage({ setup, form, accounts: showAccounts }: { setup:
           <span className="dt-field-head">{t('deploymentStateDir')}<InfoTip text={t('deploymentStateDirHint')} /></span>
           <span className="dt-mono">{setup.machine.stateDir}</span>
         </div>
+        <div className="dt-field">
+          <span className="dt-field-head">{t('deploymentConfigDir')}<InfoTip text={t('deploymentConfigDirHint')} /></span>
+          <span className="dt-mono">{setup.config.dir}</span>
+        </div>
+        <div className="dt-field">
+          <span className="dt-field-head">{t('deploymentConfigMode')}</span>
+          <span>{t(setup.config.readOnly ? (setup.config.readOnlyReason === 'unwritable' ? 'deploymentConfigReadOnlyUnwritable' : 'deploymentConfigReadOnly') : 'deploymentConfigWritable')}</span>
+        </div>
       </Section>
       <Section title={t('deploymentLimits')} hint={t('deploymentLimitsHint')}>
         {limit('promptMaxChars', t('deploymentPromptMaxChars'))}

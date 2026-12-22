@@ -7,11 +7,11 @@ import { SaveBar } from './draft.tsx'
 import { sourceMark } from './marks.ts'
 import { usePanel, usePanelData } from './provider.tsx'
 import { setupPage, settingsRoute, type Route } from './route.ts'
-import { ConfigHistory, Fields, SourceField, useBlockDraft, useSettings } from './settings-kit.tsx'
+import { Fields, ReadOnlyBanner, SourceField, useBlockDraft, useSettings } from './settings-kit.tsx'
 import { actorName, healthText, localized, readableMarkers, reasonLabel, valueLabel, when } from './text.ts'
 import { CheckSetupButton, Hint, LabelValue, LoadState, SetupMessage, StatusHead, When } from './widgets.tsx'
 
-function SourceCard({ source }: { source: SourceView }) {
+function SourceCard({ source, readOnly }: { source: SourceView; readOnly: boolean }) {
   const { t, call } = usePanel()
   const { running } = usePanelData()
   const { reload } = useSettings()
@@ -32,7 +32,7 @@ function SourceCard({ source }: { source: SourceView }) {
     onChange={next => draft.edit({ ...value, config: { ...value.config, [spec.key]: next } })} />
   const advanced = source.fields.filter(spec => spec.advanced)
   return <form id={`dt-source-${source.id}`} className="dt-card" onSubmit={event => { void draft.submit(event) }}>
-    <Fields disabled={draft.busy}>
+    <Fields disabled={draft.busy || readOnly}>
       <div className="dt-card-head">
         <div className="dt-row-main">
           <div className="dt-row-title">
@@ -43,27 +43,29 @@ function SourceCard({ source }: { source: SourceView }) {
         {source.installed && <Switch checked={value.enabled} onChange={enabled => draft.edit({ ...value, enabled })}
           label={t('sourceEnable', { name: localized(t, source.title) })} />}
       </div>
-      {problem && <div className="dt-row-buttons">
-        <p className="dt-error" role="status"><SetupMessage problem={problem} lead /></p><CheckSetupButton />
-      </div>}
       {!source.installed && <Hint>{t('sourceNotInstalledHint')}</Hint>}
       {source.installed && source.fields.filter(spec => !spec.advanced).map(field)}
-      {source.installed && advanced.length > 0 && <DisclosureRow icon={<Icon name="settings" />} title={t('advanced')} open={advancedOpen}
-        onToggle={() => setAdvancedOpen(!advancedOpen)}>
-        <div className="dt-disclosure-body">{advanced.map(field)}</div>
-      </DisclosureRow>}
     </Fields>
-    <SaveBar {...draft} status={restarts && running > 0 ? t('restartInterrupts', { count: running }) : undefined}
-      onDiscard={draft.discard} />
+    {source.installed && advanced.length > 0 && <DisclosureRow icon={<Icon name="settings" />} title={t('advanced')} open={advancedOpen}
+      onToggle={() => setAdvancedOpen(!advancedOpen)}>
+      <Fields disabled={draft.busy || readOnly}>
+        <div className="dt-disclosure-body">{advanced.map(field)}</div>
+      </Fields>
+    </DisclosureRow>}
+    {problem && <div className="dt-row-buttons">
+      <p className="dt-error" role="status"><SetupMessage problem={problem} lead /></p><CheckSetupButton />
+    </div>}
+    {!readOnly && <SaveBar {...draft} status={restarts && running > 0 ? t('restartInterrupts', { count: running }) : undefined}
+      onDiscard={draft.discard} />}
   </form>
 }
 
 export function SourceSettings({ focus }: { focus?: string }) {
-  const { sources } = useSettings().settings
+  const { config, sources } = useSettings().settings
   useEffect(() => { if (focus) document.getElementById(`dt-source-${focus}`)?.scrollIntoView?.({ block: 'start' }) }, [focus])
   return <div className="dt-form">
-    {sources.map(source => <SourceCard key={source.id} source={source} />)}
-    <ConfigHistory blocks={['source:']} />
+    <ReadOnlyBanner config={config} />
+    {sources.map(source => <SourceCard key={source.id} source={source} readOnly={config.readOnly} />)}
   </div>
 }
 

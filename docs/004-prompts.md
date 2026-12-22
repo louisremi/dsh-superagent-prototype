@@ -88,9 +88,9 @@ These apply [000 Philosophy](000-philosophy.md) to the agents:
 - **Handle reviews by outcome.** A fixed and verified comment is resolved silently; a declined one gets one sentence of reason. An automated reviewer's thread is resolved once it has an answer, and each automated reviewer gets at most three rounds per pull request.
 - **Yield to duplicate work.** When a person's branch or pull request already contains the Ticket's change, the Executor closes its own pull request with one sentence pointing to theirs.
 
-## Versions
+## Files and saves
 
-- Each save creates an immutable version containing the full configuration, revision number, predecessor, timestamp and origin (panel or tool). Restoring a version or defaults creates another version.
-- Saves name their base revision. A conflicting save is refused without discarding the draft.
-- Sessions read the latest version on every model request, including later steps in the same turn. Saving does not restart, cancel or wake a Session. The host records the revisions each Session used; an Executor can read any revision it worked under.
-- The deployment sets a total size limit, including overrides. Validation refuses unknown keys, reserved built-in skill names, unknown override parts and missing template placeholders. It never silently truncates text. An override identical to the default is removed so the part follows future defaults.
+- Prompts live as Markdown files under `<configDir>/prompts/`: `communication.md`, `scope.md`, `delivery.md`, optional `skills/<name>.md`, and optional `overrides/<part>.md` (with optional YAML frontmatter recording `base`).
+- Panel saves write those files atomically and increment an in-memory revision counter so conflicting concurrent edits are refused without discarding the draft. When `configReadOnly` is enabled (or `configDir` is not writable), prompt editing is disabled in the panel; edit the Markdown files directly and restart `dsh-superagent`.
+- Sessions read the active prompt configuration on every model request, including later steps in the same turn. Saving does not restart, cancel or wake a Session.
+- The deployment sets a total size limit, including overrides. Validation refuses unknown keys, reserved built-in skill names, unknown override parts and missing template placeholders. It never silently truncates text. An override identical to the default is removed (and its override file deleted) so the part follows future defaults.
