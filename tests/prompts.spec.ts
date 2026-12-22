@@ -36,14 +36,16 @@ it('saves team sections and skills to the config folder so they survive a restar
     // An empty team section leaves the prompt; the fixed sections stay.
     expect(promptParts(config, 'worker').map(part => part.name)).not.toContain('delivery')
     expect(store.get('settings-revision')).toBeUndefined()
-    // Reopening from disk loads the saved Markdown files with a fresh in-memory revision counter.
+    // Reopening from disk loads the saved Markdown files under the revision they were saved as.
     store.close(); store = new Store(join(dir, 'db'), () => {}, new ConfigStore(configDir)); prompts = promptsOf(store)
-    expect(prompts.current()).toMatchObject({ revision: 0, config })
-    prompts.save(defaultPrompts(), 0, 'panel')
-    expect(prompts.current()).toMatchObject({ revision: 1, previousRevision: 0, config: defaultPrompts() })
-    expect(() => prompts.save(config, 0, 'panel')).toThrow('version changed')
-    expect(() => prompts.save(config, 1, 'tool')).toThrow(new UserError('panelOnlyPrompts'))
-    expect(() => prompts.save(config, 1, 'sync')).toThrow(new UserError('panelOnlyPrompts'))
+    expect(prompts.current()).toMatchObject({ revision: 1, config })
+    // A page from before the restart still holds revision 0, which must not save over what came after it.
+    expect(() => prompts.save(defaultPrompts(), 0, 'panel')).toThrow('version changed')
+    prompts.save(defaultPrompts(), 1, 'panel')
+    expect(prompts.current()).toMatchObject({ revision: 2, previousRevision: 1, config: defaultPrompts() })
+    expect(() => prompts.save(config, 1, 'panel')).toThrow('version changed')
+    expect(() => prompts.save(config, 2, 'tool')).toThrow(new UserError('panelOnlyPrompts'))
+    expect(() => prompts.save(config, 2, 'sync')).toThrow(new UserError('panelOnlyPrompts'))
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }) }
 })
 

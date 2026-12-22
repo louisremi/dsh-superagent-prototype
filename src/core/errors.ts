@@ -40,6 +40,7 @@ export const USER_ERRORS = {
   panelOnlyEvalMode: ['refused', 'The accept mode can only be changed in the management panel'],
   panelOnlyPrompts: ['refused', 'Prompt configuration can only be changed in the management panel'],
   configReadOnly: ['refused', 'Configuration is read-only; edit the files in the config folder and restart dsh-superagent'],
+  configChangedOnDisk: ['refused', '{files} in the config folder changed on disk since dsh-superagent loaded it, and saving would undo that edit; restart dsh-superagent to load it, then save again'],
   senderNotAllowed: ['refused', 'This sender is not authorized to continue or resume this ticket'],
   setupComplete: ['refused', 'Setup is complete'],
   modelUnavailable: ['refused', 'The {block} model is not available: {error}'],

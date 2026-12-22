@@ -1,10 +1,12 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ConfigStore, hasConfigFiles, loadConfigDir, writeConfigDir } from '../src/app/config-store.ts'
 import { builtInBase, builtInParts, defaultPrompts } from '../src/app/prompts.ts'
+import { Store } from '../src/app/store.ts'
 import { UserError } from '../src/core/index.ts'
+import { KV } from '../src/kv.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { githubKind } from '../src/sources/github.ts'
 
@@ -177,5 +179,152 @@ describe('ConfigStore and loadConfigDir', () => {
         chmodSync(dir, 0o755)
       }
     }
+  })
+})
+
+/** Every file under `dir` with its content, to compare a folder before and after a write. */
+function contents(dir: string): Record<string, string> {
+  return Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+    .map(entry => [join(entry.parentPath, entry.name).slice(dir.length + 1), readFileSync(join(entry.parentPath, entry.name), 'utf8')]).sort())
+}
+const executorWith = (store: ConfigStore, maxWorkers: number) => ({ ...store.settings(false), executor: { ...store.settings(false).executor, maxWorkers } })
+
+describe('revisions across restarts', () => {
+  /** Open the config folder with its database, as dsh-superagent does at each start. */
+  function open(dir: string, body: (store: Store, config: ConfigStore) => void): void {
+    const config = new ConfigStore(join(dir, 'config'))
+    const store = new Store(join(dir, 'db'), () => {}, config)
+    try { body(store, config) } finally { store.close() }
+  }
+  it('keeps each revision over a restart, so a page that waits for the revision it saved sees it', () => {
+    const dir = tempDir()
+    writeConfigDir(join(dir, 'config'), baseSettings(), defaultPrompts())
+    open(dir, (store, config) => {
+      expect([store.blockRevision('executor'), config.promptRevision()]).toEqual([0, 0])
+      expect(store.saveBlock('executor', executorWith(config, 7))).toBe(1)
+      expect(config.savePrompts({ ...defaultPrompts(), scope: 'Ours.\n' })).toBe(1)
+    })
+    for (let start = 0; start < 2; start++) {
+      open(dir, (store, config) => {
+        expect([store.blockRevision('executor'), store.blockRevision('policy'), config.promptRevision()]).toEqual([1, 0, 1])
+      })
+    }
+  })
+  it('advances the revision of exactly what was edited on disk while stopped, whatever the formatting', () => {
+    const dir = tempDir(), config = join(dir, 'config')
+    writeConfigDir(config, baseSettings({ policy: { sources: { github: { allowed: [{ id: 'alice' }, { id: 'mallory' }] } } } }), defaultPrompts())
+    open(dir, () => {})
+    // A comment changes nothing dsh-superagent reads.
+    writeFileSync(join(config, 'eval.yaml'), `# ours\n${readFileSync(join(config, 'eval.yaml'), 'utf8')}`)
+    writeFileSync(join(config, 'policy.yaml'), readFileSync(join(config, 'policy.yaml'), 'utf8').replace(/ +- id: mallory\n/, ''))
+    writeFileSync(join(config, 'prompts', 'scope.md'), 'Edited on disk.\n')
+    open(dir, (store, loaded) => {
+      expect(store.settings().policy.sources.github!.allowed).toEqual([{ id: 'alice' }])
+      expect([store.blockRevision('policy'), store.blockRevision('eval'), store.blockRevision('executor'), loaded.promptRevision()]).toEqual([1, 0, 0, 1])
+    })
+  })
+  it('continues the revisions SQLite kept before the config folder, one further for what differs from it', () => {
+    const dir = tempDir()
+    writeConfigDir(join(dir, 'config'), baseSettings({ executor: { maxWorkers: 4 } }), { ...defaultPrompts(), scope: 'Ours.' })
+    const legacy = new Store(join(dir, 'db'))
+    legacy.set(KV.settings.revision, 9)
+    legacy.set(KV.settings.version(9), { revision: 9, savedAt: '', source: 'panel', policyVersion: '', policyChanged: false, notified: [],
+      settings: SettingsSchema.parse(baseSettings({ executor: { maxWorkers: 2 } })) })
+    legacy.set(KV.settings.block('eval'), 3); legacy.set(KV.settings.block('executor'), 5)
+    legacy.set(KV.prompts.revision, 5)
+    legacy.set(KV.prompts.version(5), { revision: 5, previousRevision: 4, savedAt: '', source: 'panel', config: { ...defaultPrompts(), scope: 'Ours.' } })
+    legacy.close()
+    open(dir, (store, config) => {
+      expect([store.blockRevision('eval'), store.blockRevision('executor'), config.promptRevision(), config.promptsEdited()]).toEqual([3, 6, 5, false])
+      expect(config.savePrompts(defaultPrompts())).toBe(6)
+    })
+  })
+})
+
+describe('writes that keep what is on disk', () => {
+  it('refuses to save over files edited since they were loaded, and still saves the others', () => {
+    const dir = tempDir()
+    writeConfigDir(dir, baseSettings(), defaultPrompts())
+    const store = new ConfigStore(dir)
+    writeFileSync(join(dir, 'policy.yaml'), 'rules: []\nsources:\n  github:\n    allowed:\n      - bob\n')
+    mkdirSync(join(dir, 'prompts', 'skills'))
+    writeFileSync(join(dir, 'prompts', 'skills', 'release.md'), 'Release on Fridays.\n')
+    const before = contents(dir)
+    expect(() => store.saveBlock('policy', store.settings(false))).toThrow(/changed on disk/)
+    expect(() => store.savePrompts({ ...defaultPrompts(), scope: 'Panel edit.' })).toThrow(/changed on disk/)
+    expect(contents(dir)).toEqual(before)
+    expect([store.blockRevision('policy'), store.promptRevision()]).toEqual([0, 0])
+    // Each save compares only the files it writes, also with the ones it wrote itself.
+    expect(store.saveBlock('executor', executorWith(store, 5))).toBe(1)
+    expect(store.saveBlock('executor', executorWith(store, 6))).toBe(2)
+  })
+  it('restores every file when a prompt save fails partway', () => {
+    const dir = tempDir()
+    writeConfigDir(dir, baseSettings(), { ...defaultPrompts(), skills: { release: 'Release on Fridays.' } })
+    const store = new ConfigStore(dir)
+    const before = contents(dir)
+    // Without a base this text reads back as frontmatter with an unknown key, which loading refuses.
+    expect(() => store.savePrompts({ ...defaultPrompts(), communication: 'New.', overrides: { 'runtime/work': { text: '---\nfoo: 1\n---\nWork.' } } })).toThrow()
+    expect(contents(dir)).toEqual(before)
+    expect(existsSync(join(dir, 'prompts', 'overrides'))).toBe(false)
+    expect(store.prompts()).toEqual({ ...defaultPrompts(), skills: { release: 'Release on Fridays.' } })
+  })
+  it.skipIf(process.getuid?.() === 0)('is read-only when any folder a save may write to is not writable, and writes nothing when one stops being so', () => {
+    const dir = tempDir(), nested = join(dir, 'prompts', 'overrides', 'runtime')
+    const prompts = { ...defaultPrompts(), overrides: { 'runtime/work': { text: 'Work.', base: 'b' } } }
+    writeConfigDir(dir, baseSettings(), prompts)
+    const store = new ConfigStore(dir)
+    const before = contents(dir)
+    chmodSync(nested, 0o555)
+    try {
+      expect(() => store.savePrompts({ ...prompts, communication: 'New.', overrides: { 'runtime/work': { text: 'Other.', base: 'b' } } })).toThrow()
+      expect(contents(dir)).toEqual(before)
+      expect(new ConfigStore(dir).info()).toMatchObject({ readOnly: true, readOnlyReason: 'unwritable' })
+    } finally { chmodSync(nested, 0o755) }
+  })
+  it('creates files and folders only their owner can read, and keeps the mode of a file it rewrites', () => {
+    const dir = join(tempDir(), 'state', 'config')
+    writeConfigDir(dir, baseSettings(), { ...defaultPrompts(), skills: { release: 'Release.' } })
+    for (const path of [join(dir, '..'), dir, join(dir, 'sources'), join(dir, 'prompts', 'skills'), join(dir, 'executor.yaml'), join(dir, 'prompts', 'skills', 'release.md')]) {
+      expect([path, statSync(path).mode & 0o077]).toEqual([path, 0])
+    }
+    chmodSync(join(dir, 'executor.yaml'), 0o664)
+    const store = new ConfigStore(dir)
+    store.saveBlock('executor', executorWith(store, 5))
+    expect(statSync(join(dir, 'executor.yaml')).mode & 0o777).toBe(0o664)
+  })
+})
+
+describe('symlinked config files', () => {
+  /** Move every file of the config folder to a repository beside it, linking each one back, as GNU stow does. */
+  function linked(prompts = defaultPrompts()): { dir: string; repo: string } {
+    const root = tempDir(), dir = join(root, 'config'), repo = join(root, 'repo')
+    writeConfigDir(dir, SettingsSchemaWithFeishu(), prompts)
+    for (const path of Object.keys(contents(dir))) {
+      mkdirSync(join(repo, path, '..'), { recursive: true })
+      renameSync(join(dir, path), join(repo, path))
+      symlinkSync(join(repo, path), join(dir, path))
+    }
+    return { dir, repo }
+  }
+  const SettingsSchemaWithFeishu = () => baseSettings({ sources: {
+    github: { enabled: true, config: githubKind.schema.parse({ repository: 'acme/widgets', cli: 'gh' }) }, feishu: { enabled: true, config: { cli: 'lark-bot' } } } })
+  const prompts = { ...defaultPrompts(), skills: { release: 'Release.' }, overrides: { 'runtime/work': { text: 'Work.', base: 'b' } } }
+  it('loads linked sources, skills and overrides, and refuses to start on a link to nothing', () => {
+    const { dir, repo } = linked(prompts)
+    const loaded = loadConfigDir(dir)
+    expect(loaded.settings.sources.feishu).toMatchObject({ enabled: true, config: { cli: 'lark-bot' } })
+    expect(loaded.prompts).toEqual(prompts)
+    rmSync(join(repo, 'prompts', 'skills', 'release.md'))
+    expect(() => loadConfigDir(dir)).toThrow(/release\.md/)
+  })
+  it('saves through a link into the file it names', () => {
+    const { dir, repo } = linked(prompts)
+    const store = new ConfigStore(dir)
+    store.saveBlock('executor', executorWith(store, 9))
+    store.savePrompts({ ...prompts, scope: 'Saved.' })
+    for (const path of ['executor.yaml', 'prompts/scope.md']) expect(lstatSync(join(dir, path)).isSymbolicLink()).toBe(true)
+    expect(readFileSync(join(repo, 'executor.yaml'), 'utf8')).toContain('maxWorkers: 9')
+    expect(readFileSync(join(repo, 'prompts', 'scope.md'), 'utf8')).toBe('Saved.\n')
   })
 })

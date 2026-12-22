@@ -1643,6 +1643,46 @@ it('launches a queued Assignment once when the host resumes, and gives a failed 
   expect(launches()).toBe(1)
 })
 
+it('tells open Tickets and the main Session once of a Policy edited on disk, as a save in the panel does, also in read-only mode', async () => {
+  const { ticket } = await acceptedTicket()
+  await runtime.idle()
+  const file = join(directory, 'config', 'policy.yaml')
+  const text = readFileSync(file, 'utf8')
+  expect(text).toContain(MEMBER)
+  const { rules, sources } = runtime.store.settings().policy
+  const { paused: _paused, ...settings } = runtime.store.settings()
+  const { config } = runtime.prompts.current()
+  await runtime.stop()
+  writeConfigDir(join(directory, 'config'), { ...settings, policy: { rules, sources: { ...sources, feishu: { ...sources.feishu!, allowed: [{ id: 'ou_bob' }] } } } }, config)
+  const inject = agents.get(runtime.masterId)!.inject
+  inject.mockClear()
+  let next = await restart({ configReadOnly: true })
+  await next.ready
+  await next.idle()
+  const told = () => next.store.tickets.get(ticket.id)!.inputs.filter(input => input.kind === 'policy-changed')
+  expect(told()).toEqual([expect.objectContaining({ effect: { requesterAllowed: false, requester: { source: 'feishu', id: MEMBER } } })])
+  const notices = () => inject.mock.calls.map(([message]) => JSON.stringify(message)).filter(message => message.includes('settings_saved'))
+  await vi.waitFor(() => expect(notices()).toEqual([expect.stringContaining('settings/policy')]))
+  next = await restart({ configReadOnly: true })
+  await next.ready
+  await next.idle()
+  expect(told()).toHaveLength(1)
+  expect(notices()).toHaveLength(1)
+})
+
+it('refuses the save of a page loaded before the Policy file was edited and dsh-superagent restarted', async () => {
+  const { policy } = runtime.store.settings(), revision = runtime.store.blockRevision('policy')
+  const file = join(directory, 'config', 'policy.yaml')
+  writeFileSync(file, readFileSync(file, 'utf8').replace('enabled: true', 'enabled: false'))
+  // Before the restart the save would undo the edit on disk, which the panel cannot rebase onto yet.
+  expect(await api('PUT', 'settings/policy', { value: { ...policy, rules: [] }, revision })).toMatchObject({ status: 400, body: { code: 'configChangedOnDisk' } })
+  const next = await restart()
+  await next.ready
+  next.sources.register(feishuKind); next.sources.register(githubKind)
+  expect(await api('PUT', 'settings/policy', { value: { ...policy, rules: [] }, revision })).toMatchObject({ status: 409 })
+  expect(next.store.settings().policy.rules[0]).toMatchObject({ enabled: false })
+})
+
 it('enforces read-only mode on settings, prompts, tools, and policy sync while keeping operational pause working', async () => {
   const next = await restart({ configReadOnly: true })
   await next.ready

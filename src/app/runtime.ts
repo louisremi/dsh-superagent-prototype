@@ -207,6 +207,8 @@ export class Runtime extends Service implements SourceHost {
   private async initialize(): Promise<void> {
     // Register management HTTP routes before setup completes so operators can fix setup problems in the UI.
     this.disposers.push(registerHttp(this.ctx, this.httpHost()))
+    // Before any work resumes, and also while setup waits, so a later save does not pass for the edit on disk.
+    this.settings.applyDiskEdits()
     await this.ensureDefaultWorkspace()
     if (!await this.setup.run(this.store.settings())) {
       this.runtimeHealth.set({ ...health('paused', 'setupPending'), at: now() })

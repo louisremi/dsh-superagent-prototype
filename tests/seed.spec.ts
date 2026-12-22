@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ConfigStore, writeConfigDir } from '../src/app/config-store.ts'
-import { Prompts, defaultPrompts } from '../src/app/prompts.ts'
+import { Prompts, builtInBase, builtInParts, defaultPrompts } from '../src/app/prompts.ts'
 import { Store } from '../src/app/store.ts'
 import { KV } from '../src/kv.ts'
 import { SettingsSchema } from '../src/policy.ts'
@@ -354,7 +354,8 @@ describe('writeSeedDatabase, initConfigDir, exportFromDatabase and CLI', () => {
     }
   })
 
-  it('supports --resolve, --write, --init and --export via CLI', () => {
+  // Each step starts a Node process, which takes seconds on a busy machine.
+  it('supports --resolve, --write, --init and --export via CLI', { timeout: 30_000 }, () => {
     const dir = tempDir()
     const seedPath = join(dir, 'seed.json')
     const dbPath = join(dir, 'orchestrator.sqlite')
@@ -408,5 +409,42 @@ describe('writeSeedDatabase, initConfigDir, exportFromDatabase and CLI', () => {
     )) as { configDir: string; paused: boolean }
     expect(exported).toMatchObject({ configDir: exportDir, paused: true })
     expect(existsSync(join(exportDir, 'eval.yaml'))).toBe(true)
+  })
+})
+
+describe('seeding beside existing files', () => {
+  it('refuses a folder that holds only a skill, an override or another source, and keeps those files when forced', () => {
+    for (const path of ['prompts/skills/release.md', 'prompts/overrides/runtime/work.md', 'sources/slack.yaml']) {
+      const configDir = join(tempDir(), 'config'), file = join(configDir, path)
+      mkdirSync(join(file, '..'), { recursive: true })
+      const text = path.endsWith('.md') ? 'Written by hand.\n' : 'enabled: false\n'
+      writeFileSync(file, text)
+      expect(() => initConfigDir(configDir)).toThrow(/already contains config files/)
+      initConfigDir(configDir, { force: true })
+      expect(readFileSync(file, 'utf8')).toBe(text)
+      expect(() => new ConfigStore(configDir)).not.toThrow()
+    }
+  })
+  it('validates prompt overrides of a seed file before it writes anything', () => {
+    for (const [part, text, message] of [['runtime/policy', 'No placeholders.', /must keep/], ['runtime/wrok', 'Typo.', /Unknown built-in prompt part/],
+      ['../../escaped', 'Out.', /Unknown built-in prompt part/], ['runtime/work', ' ', /cannot be empty/]] as const) {
+      const dir = tempDir()
+      const plan = resolveSeedPlan({ seedJson: { prompts: { overrides: { [part]: { text } } } } })
+      expect(() => writeSeedDatabase(join(dir, 'db.sqlite'), plan)).toThrow(message)
+      expect([existsSync(join(dir, 'config')), existsSync(join(dir, 'db.sqlite'))]).toEqual([false, false])
+    }
+    const dir = tempDir()
+    const configDir = writeSeedDatabase(join(dir, 'db.sqlite'), resolveSeedPlan({ seedJson: { prompts: { overrides: { 'runtime/work': { text: 'Ours.' } } } } }))
+    expect(new ConfigStore(configDir).prompts().overrides).toEqual({ 'runtime/work': { text: 'Ours.', base: builtInBase(builtInParts()['runtime/work'].text) } })
+  })
+  it('exports nothing when dsh-superagent would refuse to load the result, and says why', () => {
+    const dir = tempDir(), db = join(dir, 'orchestrator.sqlite')
+    const store = new Store(db)
+    store.set(KV.settings.revision, 1)
+    store.set(KV.settings.version(1), { revision: 1, savedAt: '', source: 'panel', policyVersion: 'v', policyChanged: false, notified: [],
+      settings: SettingsSchema.parse({ sources: { github: { enabled: true, config: {} }, feishu: { enabled: true, config: { readPageSize: 1_000_000 } } } }) })
+    store.close()
+    expect(() => exportFromDatabase(db, join(dir, 'config'))).toThrow(/feishu\.yaml.*readPageSize/)
+    expect(existsSync(join(dir, 'config'))).toBe(false)
   })
 })

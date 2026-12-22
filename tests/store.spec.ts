@@ -205,6 +205,23 @@ it('persists operational paused state in SQLite without writing settings history
   reopened.close()
 })
 
+it('stays paused over the upgrade from settings kept in SQLite, until a person resumes it', () => {
+  const path = join(directory, 'orchestrator.sqlite')
+  const legacy = new Store(path)
+  legacy.set(KV.settings.revision, 2)
+  legacy.set(KV.settings.version(2), { revision: 2, savedAt: '', source: 'panel', policyVersion: '', policyChanged: false, notified: [],
+    settings: SettingsSchema.parse({ paused: true }) })
+  legacy.delete(KV.runtime.paused)
+  legacy.close()
+  const upgraded = new Store(path)
+  expect(upgraded.paused()).toBe(true)
+  upgraded.setPaused(false)
+  upgraded.close()
+  const reopened = new Store(path)
+  expect(reopened.paused()).toBe(false)
+  reopened.close()
+})
+
 it('replaces a working-set column an earlier build defined otherwise, and drops one this version no longer has', () => {
   const path = join(directory, 'orchestrator.sqlite')
   const db = new DatabaseSync(path)

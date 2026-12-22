@@ -33,8 +33,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 export function useBlockDraft<V>(block: string, saved: V, revision: number, toValue: (draft: V) => unknown = draft => draft) {
   const { t, call, notify } = usePanel()
   const { state } = usePanelData()
-  const { reload } = useSettings()
-  return useDraft({ key: `dsh-superagent/draft/${state?.masterId ?? ''}/${block}`, saved, revision, reload, save: async (value, from) => {
+  const { settings, reload } = useSettings()
+  return useDraft({ readOnly: settings.config.readOnly, key: `dsh-superagent/draft/${state?.masterId ?? ''}/${block}`, saved, revision, reload, save: async (value, from) => {
     const result = await call('PUT settings/:block', { block, body: { value: toValue(value), revision: from } })
     notify(t(result.restarting ? 'savedRestarting' : 'saved'))
     return result
@@ -121,7 +121,10 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
   refreshLabels: (() => Promise<string[]>) | undefined
 }) {
   const { t, notify } = usePanel()
-  const [open, setOpen] = useState(false)
+  const [opened, setOpen] = useState(false)
+  // Read-only mode disables the fieldset around the list, and with it the button that would open it.
+  const readOnly = useContext(SettingsContext)?.settings.config.readOnly ?? false
+  const open = opened || readOnly
   const refresh = useAction(async () => {
     try {
       const added = await refreshLabels!()
@@ -175,7 +178,7 @@ function RowsField({ field, value, saved, onChange, labels, refreshLabels }: {
           blank]) }}>{t('addRow')}</Button>
       </span>
     </div>
-    {rows.length > ROWS_SHOWN && <button type="button" className="dt-textlink dt-rows-summary" aria-expanded={open}
+    {rows.length > ROWS_SHOWN && !readOnly && <button type="button" className="dt-textlink dt-rows-summary" aria-expanded={open}
       onClick={() => setOpen(!open)}>
       {open ? t('collapse') : rows.map(rowName).join(t('listSeparator'))}
     </button>}

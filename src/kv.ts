@@ -2,6 +2,7 @@
  * Typed key-value store keys and key families grouped by the single component that owns and writes each family.
  * Readers and writers refer to a record by its entry here so each key is spelled once with its value type.
  */
+import type { ConfigSettings, RevisionMark } from './app/config-store.ts'
 import type { PromptVersion } from './app/prompts.ts'
 import type { SettingsVersion } from './app/store.ts'
 import type { SettingsSave } from './policy.ts'
@@ -28,6 +29,11 @@ export const KV = {
   /** Legacy SQLite prompt snapshots (read only during `--export` migration and schema 11 migration). */
   prompts: { revision: record<number>('prompt-revision'), version: family<PromptVersion, [revision: number]>('prompt-version:'),
     builtIn: family<string, [base: string]>('prompt-built-in:') },
+  /**
+   * Config folder: the revision and content hash of each settings block and of the prompts, and the settings the Engine last
+   * worked under, which an edit on disk is compared with at the next start.
+   */
+  config: { revision: family<RevisionMark>('config-revision:'), applied: record<ConfigSettings>('config-applied') },
   /** Runtime: the main Session's ID and operational pause state. */
   runtime: { masterId: record<string>('master-id'), paused: record<boolean>('paused') },
   /** Sessions: prompt revisions each Session has worked under, ordered oldest first; the last entry (`.at(-1)`) is its active revision. */

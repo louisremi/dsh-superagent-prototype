@@ -129,11 +129,13 @@ export interface DraftOptions<V> {
   key?: string
   saved: V
   revision: number | undefined
+  /** While true the saved value shows and nothing can be edited; a kept draft waits, unseen, until this is false again. */
+  readOnly?: boolean
   save: (value: V, revision: number, base: V) => Promise<{ revision: number; restarting?: boolean }>
   reload: () => Promise<unknown>
 }
 /** Manage a settings draft, persisting unsaved edits in `sessionStorage` and rebasing them when newer server revisions arrive. */
-export function useDraft<V, M = undefined>({ key, saved, revision, save, reload }: DraftOptions<V>) {
+export function useDraft<V, M = undefined>({ key, saved, revision, readOnly = false, save, reload }: DraftOptions<V>) {
   const { restart } = usePanel()
   const [state, dispatch] = useReducer(draftReducer<V, M>, undefined, () => {
     const stored = read<V, M>(key)
@@ -150,7 +152,7 @@ export function useDraft<V, M = undefined>({ key, saved, revision, save, reload 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault()
     const { draft } = state
-    if (state.phase !== 'editing' || !draft) return
+    if (readOnly || state.phase !== 'editing' || !draft) return
     dispatch({ type: 'submit' })
     let result: { revision: number; restarting?: boolean }
     try {
@@ -166,6 +168,7 @@ export function useDraft<V, M = undefined>({ key, saved, revision, save, reload 
     dispatch({ type: 'saved', revision: result.revision, restarting: !!result.restarting })
     if (result.restarting) restart(); else await reload().catch(failed)
   }
+  if (readOnly) return { state, value: saved, meta: undefined, revision: revision ?? 0, dirty: false, busy: false, submit, edit: () => {}, discard: () => {} }
   return { state, value: state.sent?.value ?? state.draft?.value ?? saved, meta: state.draft?.meta,
     revision: state.draft?.revision ?? revision ?? 0, dirty: state.draft !== undefined,
     busy: state.phase === 'saving' || state.phase === 'awaitingRevision', submit,

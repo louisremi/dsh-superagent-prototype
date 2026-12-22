@@ -119,6 +119,30 @@ export function composeSkill(config: PromptConfig, name: string): string {
   return name === 'feishu' || name === 'github' ? builtIn(config, `skill/${name}`) : config.skills[name] ?? ''
 }
 
+/**
+ * Parse a configuration: an override names a built-in part, holds text and keeps its template's placeholders, and records the
+ * built-in text it was edited from: the saved override's unless it names one, else the current one. It goes once its text is
+ * the built-in text again, and so does one of a part this version no longer has, which the saved version holds.
+ * @param saved - Overrides of the saved configuration; empty when there is none, as when seeding.
+ * @param limit - Largest configuration, in characters.
+ */
+export function validatePrompts(value: unknown, saved: NonNullable<PromptConfig['overrides']>, limit: number): PromptConfig {
+  const { overrides, ...config } = PromptConfigSchema.parse(value)
+  const kept = Object.entries(overrides ?? {}).flatMap(([name, override]) => {
+    const part = builtInPart(name)
+    if (!part && Object.hasOwn(saved, name)) return []
+    if (!part) throw new UserError('unknownPromptPart', { part: name })
+    if (!override.text.trim()) throw new UserError('promptPartEmpty', { part: name })
+    const missing = (part.placeholders ?? []).filter(placeholder => !override.text.includes(placeholder))
+    if (missing.length) throw new UserError('promptPlaceholders', { part: name, placeholders: missing.join(', ') })
+    const base = override.base ?? (Object.hasOwn(saved, name) ? saved[name]!.base : undefined) ?? builtInBase(part.text)
+    return override.text === part.text ? [] : [[name, { text: override.text, base }] as const]
+  })
+  const result: PromptConfig = { ...config, ...kept.length ? { overrides: Object.fromEntries(kept) } : {} }
+  if (JSON.stringify(result).length > limit) throw new UserError('promptTooLong', { limit: String(limit) })
+  return result
+}
+
 /** An override whose built-in text changed since its `base`, with that text when kept, or whose part this version no longer has. */
 export interface DefaultChange { part: string; base?: string; previous?: string; removed?: true }
 /**
@@ -150,29 +174,8 @@ export class Prompts {
     const revision = this.store.config ? this.store.config.promptRevision() : this.memoryRevision
     return { revision, previousRevision: revision > 0 ? revision - 1 : null, savedAt: '', source: this.store.config ? 'config' : 'defaults', config }
   }
-  /**
-   * Parse a configuration: an override names a built-in part, holds text and keeps its template's placeholders, and records the
-   * built-in text it was edited from: the saved override's unless it names one, else the current one. It goes once its text is
-   * the built-in text again, and so does one of a part this version no longer has, which the saved version holds.
-   */
-  validate(value: unknown): PromptConfig {
-    const { overrides, ...config } = PromptConfigSchema.parse(value)
-    const saved = this.current().config.overrides ?? {}
-    const kept = Object.entries(overrides ?? {}).flatMap(([name, override]) => {
-      const part = builtInPart(name)
-      if (!part && Object.hasOwn(saved, name)) return []
-      if (!part) throw new UserError('unknownPromptPart', { part: name })
-      if (!override.text.trim()) throw new UserError('promptPartEmpty', { part: name })
-      const missing = (part.placeholders ?? []).filter(placeholder => !override.text.includes(placeholder))
-      if (missing.length) throw new UserError('promptPlaceholders', { part: name, placeholders: missing.join(', ') })
-      const base = override.base ?? (Object.hasOwn(saved, name) ? saved[name]!.base : undefined) ?? builtInBase(part.text)
-      return override.text === part.text ? [] : [[name, { text: override.text, base }] as const]
-    })
-    const result: PromptConfig = { ...config, ...kept.length ? { overrides: Object.fromEntries(kept) } : {} }
-    const limit = this.maxChars()
-    if (JSON.stringify(result).length > limit) throw new UserError('promptTooLong', { limit: String(limit) })
-    return result
-  }
+  /** Parse a configuration against the saved one and the size limit; see `validatePrompts`. */
+  validate(value: unknown): PromptConfig { return validatePrompts(value, this.current().config.overrides ?? {}, this.maxChars()) }
   /**
    * The overrides of `config` whose built-in part changed since the team edited it, by the `base` they were edited from,
    * and those of a part this version no longer has.

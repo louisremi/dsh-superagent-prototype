@@ -727,6 +727,7 @@ const TEXT = {
   'userError.panelOnlyPolicy': ['授权策略（规则、允许名单、机器人名单、准入表）只能在管理页修改。', USER_ERRORS.panelOnlyPolicy[1]],
   'userError.panelOnlyEvalMode': ['接单模式只能在管理页修改。', USER_ERRORS.panelOnlyEvalMode[1]],
   'userError.panelOnlyPrompts': ['提示词配置只能在管理页修改。', USER_ERRORS.panelOnlyPrompts[1]],
+  'userError.configChangedOnDisk': ['配置目录中的 {files} 在 dsh-superagent 读取后被直接修改过，保存会覆盖该修改；请重启 dsh-superagent 读取它，然后再保存。', USER_ERRORS.configChangedOnDisk[1]],
   'userError.configReadOnly': ['当前配置为只读，无法通过界面或工具修改；请修改配置目录中的文件后重启 dsh-superagent。', USER_ERRORS.configReadOnly[1]],
   'userError.senderNotAllowed': ['该发送者没有权限继续或恢复此工单。', USER_ERRORS.senderNotAllowed[1]],
   'userError.setupComplete': ['部署检查已通过。', USER_ERRORS.setupComplete[1]],

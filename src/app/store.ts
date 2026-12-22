@@ -91,12 +91,15 @@ export class Store implements Repositories {
           this.addColumns()
           if (migrating) migrateTo11(this)
           if (version !== SCHEMA_VERSION) this.set(KV.store.schema, SCHEMA_VERSION)
+          this.keepLegacyPause()
         })
       } catch (error) {
         if (!migrating) throw error
         const reason = error instanceof Error ? error.message : String(error)
         throw new Error(`The orchestrator database is unchanged at schema ${version}: its migration to schema ${SCHEMA_VERSION} failed: ${reason}`, { cause: error })
       }
+      config?.attachLedger({ get: name => this.get(KV.config.revision(name)), set: (name, mark) => { this.set(KV.config.revision(name), mark) },
+        legacy: name => this.legacyPart(name) })
     } catch (error) {
       this.db.close()
       throw error
@@ -187,6 +190,39 @@ export class Store implements Repositories {
   private memorySettings: ConfigSettings = (() => { const { paused: _paused, ...rest } = SettingsSchema.parse({}); return rest })()
   private readonly memoryRevisions = new Map<string, number>()
 
+  /** Carry the pause of settings saved in SQLite, before the config folder, over to its own record once, however the folder was made. */
+  private keepLegacyPause(): void {
+    if (this.get(KV.runtime.paused) !== undefined) return
+    const paused: unknown = new Versions<SettingsVersion>(this, KV.settings.revision, KV.settings.version).current()?.settings.paused
+    if (typeof paused === 'boolean') this.setPaused(paused)
+  }
+  /** A settings block's or the prompts' last revision and content saved in SQLite, before the config folder, if any. */
+  private legacyPart(name: string): { revision: number; content: unknown } | undefined {
+    if (name === 'prompts') {
+      const revision = this.get(KV.prompts.revision)
+      return revision === undefined ? undefined : { revision, content: this.readLegacyPrompts() }
+    }
+    const settings = new Versions<SettingsVersion>(this, KV.settings.revision, KV.settings.version).current()?.settings
+    if (!settings) return undefined
+    const content = name.startsWith('source:') ? settings.sources?.[name.slice('source:'.length)] : settings[name as 'policy' | 'eval' | 'executor']
+    return { revision: this.get(KV.settings.block(name as SettingsBlock)) ?? 0, content }
+  }
+  /**
+   * The settings the Engine last worked under: those of the last start or save, or, on the first start with a config folder,
+   * those saved in SQLite before it. `undefined` on a new database, or when this version cannot read them.
+   */
+  appliedSettings(): ConfigSettings | undefined {
+    const applied: unknown = this.get(KV.config.applied) ?? new Versions<SettingsVersion>(this, KV.settings.revision, KV.settings.version).current()?.settings
+    const parsed = applied === undefined ? undefined : SettingsSchema.safeParse(applied)
+    if (!parsed?.success) return undefined
+    const { paused: _paused, ...settings } = parsed.data
+    return settings
+  }
+  /** Record the current settings as those the Engine works under. */
+  markApplied(): void {
+    const { paused: _paused, ...settings } = this.settings()
+    this.set(KV.config.applied, settings)
+  }
   /** Operational pause flag persisted in SQLite (never written to the config folder). */
   paused(): boolean {
     const stored = this.get(KV.runtime.paused)
@@ -200,7 +236,7 @@ export class Store implements Repositories {
   settings(): Settings {
     return this.config ? this.config.settings(this.paused()) : { paused: this.paused(), ...this.memorySettings }
   }
-  /** In-memory optimistic-concurrency revision of one settings block for the current process. */
+  /** Optimistic-concurrency revision of one settings block, which `ConfigStore` keeps across restarts. */
   blockRevision(block: SettingsSave): number {
     return this.config ? this.config.blockRevision(block) : (this.memoryRevisions.get(block) ?? 0)
   }

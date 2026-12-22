@@ -1,5 +1,5 @@
 /** Plugin configuration and startup verification for repository access and agent CLI identities. */
-import { LIMITS } from './limits.ts'
+import { DEFAULT_PROMPT_MAX_CHARS, LIMITS } from './limits.ts'
 import { accessSync, constants, statSync } from 'node:fs'
 import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import type { Volatile } from '@deepseek-ai/cordis'
@@ -18,7 +18,7 @@ export const Config = s.object({
     .description('Directory holding YAML settings and Markdown prompt files. Absolute path; defaults to <stateDir>/config (overridden by DSH_SUPERAGENT_CONFIG_DIR).'),
   configReadOnly: s.boolean().default(false)
     .description('Disable editing settings and prompts from the web panel and tools (overridden by DSH_SUPERAGENT_CONFIG_READONLY).'),
-  promptMaxChars: s.number().min(LIMITS.promptMaxChars.min).max(LIMITS.promptMaxChars.max).step(1).default(100000)
+  promptMaxChars: s.number().min(LIMITS.promptMaxChars.min).max(LIMITS.promptMaxChars.max).step(1).default(DEFAULT_PROMPT_MAX_CHARS)
     .description('Largest saved prompt configuration, in characters.').volatile(),
   admissionContextMaxPages: s.number().min(LIMITS.admissionContextMaxPages.min).max(LIMITS.admissionContextMaxPages.max).step(1).default(10)
     .description('Pages of thread context one assessment may read.').volatile(),

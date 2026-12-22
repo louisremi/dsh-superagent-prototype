@@ -1,14 +1,15 @@
 /** Block-scoped settings validation, optimistic concurrency saves, processing pause control, and source policy synchronization. */
 import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
-import { UserError, type EngineForSettings } from '../core/index.ts'
+import { UserError, type EngineForSettings, type SourceScope } from '../core/index.ts'
 import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, SettingsSchema, policyEffects, policyVersion } from '../policy.ts'
 import type { Settings as SettingsValue, SettingsBlock, SettingsOrigin, SettingsSave } from '../policy.ts'
 import type { SourceHost } from '../sources/host.ts'
 import type { HealthBoard, HealthEntry } from '../infra/health.ts'
-import type { SourceRegistry } from '../sources/registry.ts'
+import { SourceRegistry } from '../sources/registry.ts'
+import { BUILTIN_SOURCES } from './config-store.ts'
 import { resolveRoleModel } from './role-models.ts'
-import { changedPaths, settingsNotice } from './notices.ts'
+import { changedPaths, promptsNotice, settingsNotice } from './notices.ts'
 import type { Sessions } from './sessions.ts'
 import { setupChanged, type Setup } from './setup.ts'
 import type { Store } from './store.ts'
@@ -64,9 +65,24 @@ const BLOCKS: Record<'policy' | 'eval' | 'executor' | 'source', Block> = {
   },
 }
 
+/**
+ * The scope of each Source under given settings before the Source plugins register: the built-in kinds decide theirs, and any
+ * other Source counts as listening while it is on, so a sender it no longer allows is still noticed.
+ */
+function startupScope(): (settings: SettingsValue) => SourceScope {
+  const builtIn = new SourceRegistry(() => SettingsSchema.parse({}))
+  for (const kind of Object.values(BUILTIN_SOURCES)) builtIn.register(kind)
+  return settings => ({ scope: input => {
+    const stored = settings.sources[input.source]
+    if (builtIn.kind(input.source) || !stored) return builtIn.scope(input, settings)
+    return stored.enabled ? { listened: true, observed: false } : { listened: false, reason: 'source_disabled' }
+  } })
+}
+
 /** Host dependencies used by `Settings`. */
 export interface SettingsHost {
-  readonly store: Pick<Store, 'settings' | 'saveBlock' | 'setPaused' | 'blockRevision' | 'atomic' | 'tickets' | 'get' | 'config'>
+  readonly store: Pick<Store, 'settings' | 'saveBlock' | 'setPaused' | 'blockRevision' | 'atomic' | 'tickets' | 'get' | 'config'
+    | 'appliedSettings' | 'markApplied'>
   readonly sources: SourceRegistry
   /** Notified when a settings save changes the policy version. */
   readonly engine: EngineForSettings
@@ -198,6 +214,7 @@ export class Settings {
     store.atomic(() => {
       if (origin !== 'tool') sessions.notify(...settingsNotice(block, changedPaths(old, settings)))
       if (before !== after) engine.policyChanged(before, after, effects)
+      store.markApplied()
     })
     // Rewrite worker command shims immediately when `blockedCommands` changes.
     const blocked = settings.executor.blockedCommands
@@ -208,6 +225,33 @@ export class Settings {
     if (restarting) this.host.setup.restart()
     else this.host.requestPass()
     return { saved: true, revision: nextRevision, policy_changed: before !== after, restarting, context_delivery: delivery }
+  }
+  /**
+   * Gives settings and prompts edited on disk while dsh-superagent was stopped the effects a save has: open tickets hear of a
+   * Policy change that bears on them, and the main Session of every block that changed. `Runtime` calls it once at startup,
+   * before any work resumes; a save whose process died between its file and its effects is caught up the same way.
+   */
+  applyDiskEdits(): void {
+    const { store, engine, sessions } = this.host
+    const now = store.settings(), applied = store.appliedSettings()
+    store.atomic(() => {
+      if (applied) {
+        const old = { paused: now.paused, ...applied }
+        const before = policyVersion(old), after = policyVersion(now)
+        if (before !== after) engine.policyChanged(before, after, policyEffects(store.tickets.open(), old, now, startupScope()))
+        for (const block of ['policy', 'eval', 'executor'] as const) {
+          const changed = changedPaths(old[block], now[block], block)
+          if (changed.length) sessions.notify(...settingsNotice(block, changed))
+        }
+        // A Source whose file is gone reads as its defaults, or, when its kind is no built-in one, no longer at all.
+        for (const id of new Set([...Object.keys(BUILTIN_SOURCES), ...Object.keys(now.sources)])) {
+          const changed = changedPaths(old.sources[id], now.sources[id], `sources.${id}`)
+          if (changed.length) sessions.notify(...settingsNotice(`source:${id}`, changed))
+        }
+      }
+      if (store.config?.promptsEdited()) sessions.notify(...promptsNotice(store.config.promptRevision()))
+      store.markApplied()
+    })
   }
   /**
    * Pauses or resumes processing (new evaluations, worker dispatch, and channel delivery, while Sources continue recording

@@ -1,13 +1,15 @@
 /**
  * File-backed configuration store for dsh-superagent: reads and writes YAML settings blocks and Markdown prompt files
- * from `configDir`, holds the loaded configuration and optimistic-concurrency revisions in memory, and enforces read-only mode.
+ * from `configDir`, holds the loaded configuration in memory with optimistic-concurrency revisions that outlive a restart,
+ * and refuses every write that is read-only or would undo an edit made on disk.
  */
 import { randomBytes } from 'node:crypto'
-import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join, relative, sep } from 'node:path'
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync,
+  statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join, sep } from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { z } from 'zod'
-import { UserError } from '../core/index.ts'
+import { UserError, key } from '../core/index.ts'
 import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, SettingsSchema, SourceInstanceSchema,
   type Settings, type SettingsBlock } from '../policy.ts'
 import { feishuKind } from '../sources/feishu.ts'
@@ -23,14 +25,22 @@ export interface ConfigInfo {
   readonly readOnly: boolean
   readonly readOnlyReason: ReadOnlyReason | null
 }
+/** A unit of configuration that is saved, and has a revision, as one: a settings block, or all prompts. */
+type ConfigPart = SettingsBlock | 'prompts'
 /** Settings fields stored in the config folder (`paused` lives in SQLite as operational state). */
 export type ConfigSettings = Omit<Settings, 'paused'>
 
 const SOURCE_ID = /^[a-z][a-z0-9-]*$/
-const BUILTIN_SOURCES: Readonly<Record<string, SourceKind<Record<string, unknown>>>> = {
+/** The Source kinds this package ships, known before their plugins register. */
+export const BUILTIN_SOURCES: Readonly<Record<string, SourceKind<Record<string, unknown>>>> = {
   github: githubKind as unknown as SourceKind<Record<string, unknown>>,
   feishu: feishuKind as unknown as SourceKind<Record<string, unknown>>,
 }
+const YAML_FILE = /\.ya?ml$/, MARKDOWN_FILE = /\.md$/
+/** Keys an override file may be named by: path segments that cannot leave the overrides folder. */
+const OVERRIDE_KEY = /^[A-Za-z0-9][A-Za-z0-9_-]*(\/[A-Za-z0-9][A-Za-z0-9_-]*)*$/
+/** Modes of files and folders dsh-superagent creates: allowed lists and the prepare command are for their owner only. */
+const FILE_MODE = 0o600, DIR_MODE = 0o700
 const OverrideFrontmatterSchema = z.object({ base: z.string().trim().min(1).optional() }).strict()
 
 /** Normalize shorthand string entries (e.g. `allowed: ["alice:123"]`) in YAML into `{ id }` records before validation. */
@@ -108,19 +118,60 @@ function formatOverrideMarkdown(override: { text: string; base?: string }): stri
   return `---\n${stringifyYaml({ base: override.base }).trimEnd()}\n---\n${body}`
 }
 
-/** Atomically write `content` to `path` via a sibling temporary file and rename, preserving mode when overwriting. */
-function writeFileAtomic(path: string, content: string): void {
-  const dir = dirname(path)
-  mkdirSync(dir, { recursive: true })
-  const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o644
-  const tmp = join(dir, `.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)
+/** The file a write to `path` changes: the one a symlink names, so a linked config folder stays linked. */
+function realTarget(path: string): string {
+  return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ? realpathSync(path) : path
+}
+
+/** A file to write, or to delete when `content` is `null`. */
+interface FileChange { path: string; content: string | null }
+
+/**
+ * Apply `changes` together, then run `verify`: every new content is staged beside its file before the first rename, and a
+ * failure of any step, `verify` included, puts back every file and folder as it was. Files already holding their content are
+ * left alone, an overwritten file keeps its mode, and a symlink is written through.
+ */
+function applyChanges(changes: readonly FileChange[], verify: () => void): void {
+  const scratch: string[] = [], commits: (() => void)[] = [], undo: (() => void)[] = [], removeDirs: (() => void)[] = []
+  const sibling = (path: string) => {
+    const name = join(dirname(path), `.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)
+    scratch.push(name)
+    return name
+  }
+  const cleanUp = () => { for (const path of scratch) { try { unlinkSync(path) } catch { /* Renamed into place, or never written. */ } } }
   try {
-    writeFileSync(tmp, content, { encoding: 'utf8', mode })
-    renameSync(tmp, path)
+    for (const { path, content } of changes) {
+      if (content === null) {
+        const backup = sibling(path)
+        commits.push(() => { renameSync(path, backup); undo.push(() => { renameSync(backup, path) }) })
+        continue
+      }
+      const target = realTarget(path), dir = dirname(target)
+      const created = mkdirSync(dir, { recursive: true, mode: DIR_MODE })
+      if (created) removeDirs.push(() => { pruneEmptyDirs(dir, dirname(created)) })
+      const exists = existsSync(target)
+      if (exists && readFileSync(target, 'utf8') === content) continue
+      const mode = exists ? statSync(target).mode & 0o777 : FILE_MODE
+      const next = sibling(target)
+      writeFileSync(next, content, { encoding: 'utf8', mode: FILE_MODE })
+      chmodSync(next, mode)
+      // The backup is staged too, so restoring it is a rename, which needs no space on a full disk.
+      const backup = exists ? sibling(target) : undefined
+      if (backup) { copyFileSync(target, backup); chmodSync(backup, mode) }
+      commits.push(() => { renameSync(next, target); undo.push(() => { if (backup) renameSync(backup, target); else unlinkSync(target) }) })
+    }
+    for (const commit of commits) commit()
+    verify()
   } catch (error) {
-    try { unlinkSync(tmp) } catch { /* ignore cleanup error */ }
+    const kept: string[] = []
+    for (const restore of undo.reverse()) { try { restore() } catch (failure) { kept.push(String(failure)) } }
+    // A backup that could not be put back stays on disk for the operator.
+    if (kept.length) throw new Error(`${error instanceof Error ? error.message : String(error)}; restoring the previous files failed too: ${kept.join('; ')}`, { cause: error })
+    cleanUp()
+    for (const remove of removeDirs.reverse()) remove()
     throw error
   }
+  cleanUp()
 }
 
 /** Prune empty subdirectories beneath `root` (never removing `root` itself). */
@@ -135,27 +186,68 @@ function pruneEmptyDirs(dir: string, root: string): void {
   }
 }
 
+const isDirectory = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false
+
+/**
+ * List the visible files of `dir` whose name matches `pattern`, following symlinks, as `/`-separated paths relative to `dir`;
+ * with `nested`, those of its subfolders too.
+ * @throws On a matching symlink that names nothing, or a folder that links back to one above it, rather than skipping it.
+ */
+function listFiles(dir: string, pattern: RegExp, nested = false, above: readonly string[] = []): string[] {
+  if (!isDirectory(dir)) return []
+  const real = realpathSync(dir)
+  if (above.includes(real)) throw new Error(`${dir} links back to a folder that holds it`)
+  return readdirSync(dir).filter(name => !name.startsWith('.')).sort().flatMap(name => {
+    const path = join(dir, name), stats = statSync(path, { throwIfNoEntry: false })
+    if (!stats) {
+      if (pattern.test(name)) throw new Error(`${path} is a symlink to a file that does not exist`)
+      return []
+    }
+    if (stats.isDirectory()) return nested ? listFiles(path, pattern, true, [...above, real]).map(file => `${name}/${file}`) : []
+    return stats.isFile() && pattern.test(name) ? [name] : []
+  })
+}
+const skillsOf = (dir: string) => join(dir, 'prompts', 'skills'), overridesOf = (dir: string) => join(dir, 'prompts', 'overrides')
+
+/** The files that hold a settings block, `<stem>.yaml` or `<stem>.yml`, or, for `prompts`, every prompt file. */
+function filesOf(dir: string, name: ConfigPart): string[] {
+  if (name === 'prompts') {
+    return [...TEAM_SECTIONS.map(section => join(dir, 'prompts', `${section}.md`)),
+      ...listFiles(skillsOf(dir), MARKDOWN_FILE).map(file => join(skillsOf(dir), file)),
+      ...listFiles(overridesOf(dir), MARKDOWN_FILE, true).map(file => join(overridesOf(dir), file))].filter(path => existsSync(path))
+  }
+  const stem = name.startsWith('source:') ? join(dir, 'sources', name.slice('source:'.length)) : join(dir, name)
+  return [`${stem}.yaml`, `${stem}.yml`].filter(path => existsSync(path))
+}
+/** The parts whose files `dir` holds now. */
+function partsOf(dir: string): ConfigPart[] {
+  const sources = new Set(listFiles(join(dir, 'sources'), YAML_FILE).map(file => file.replace(YAML_FILE, '')))
+  return ['policy', 'eval', 'executor', ...[...sources].map(id => `source:${id}` as const), 'prompts']
+}
+
+/** Whether every folder a save may write to is writable: those of the config files, and of the files their symlinks name. */
 function checkWritable(dir: string): boolean {
-  const targets = [dir, join(dir, 'sources'), join(dir, 'prompts')].filter(path => existsSync(path))
-  for (const target of targets) {
-    try { accessSync(target, constants.W_OK) }
+  const files = partsOf(dir).flatMap(part => filesOf(dir, part))
+  const folders = new Set([dir, join(dir, 'sources'), join(dir, 'prompts'), skillsOf(dir), overridesOf(dir),
+    ...files.flatMap(path => [dirname(path), dirname(realpathSync(path))])].filter(path => existsSync(path)))
+  for (const folder of folders) {
+    try { accessSync(folder, constants.W_OK) }
     catch { return false }
   }
   return true
 }
 
-function listMarkdownFiles(dir: string, root = dir): string[] {
-  if (!existsSync(dir)) return []
-  const results: string[] = []
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name.startsWith('.')) continue
-    const full = join(dir, entry.name)
-    if (entry.isDirectory()) results.push(...listMarkdownFiles(full, root))
-    else if (entry.isFile() && entry.name.endsWith('.md')) {
-      results.push(relative(root, full).split(sep).join('/'))
-    }
-  }
-  return results.sort()
+/** Hash of a value that ignores the order of its keys, which a file may write in any. */
+function fingerprint(value: unknown): string {
+  const sorted = (_name: string, item: unknown) => item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : item
+  return key('config', JSON.stringify(value, sorted) ?? '')
+}
+/** Hash of a part's files as they are on disk, which changes with any edit to them. */
+function diskState(dir: string, name: ConfigPart): string {
+  // A part that cannot be read now matches no state recorded when it could.
+  try { return fingerprint(filesOf(dir, name).map(path => [path, readFileSync(path, 'utf8')])) }
+  catch (error) { return `unreadable: ${String(error)}` }
 }
 
 function stripNullAndEmpty<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
@@ -257,192 +349,124 @@ function validatePolicyFile(raw: Record<string, unknown>, path: string): Setting
   return { ...policy, sources: validatedSources }
 }
 
+/** Read and validate the file at `path` that holds `block`. */
+function readBlock(block: SettingsBlock, path: string): unknown {
+  if (block === 'eval') return parseZod(EvalConfigSchema, readYamlObject(path, 'eval.yaml'), 'eval.yaml', path)
+  if (block === 'executor') return parseZod(ExecutorConfigSchema, readYamlObject(path, 'executor.yaml'), 'executor.yaml', path)
+  if (block === 'policy') return validatePolicyFile(readYamlObject(path, 'policy.yaml'), path)
+  const id = block.slice('source:'.length)
+  return validateSourceInstance(id, readYamlObject(path, `sources/${id}.yaml`), path)
+}
+
+/** Read and validate the team sections, skills and overrides under `<dir>/prompts`. */
+function readPrompts(dir: string): PromptConfig {
+  const promptsDir = join(dir, 'prompts')
+  const skills: Record<string, string> = {}
+  for (const file of listFiles(skillsOf(dir), MARKDOWN_FILE)) {
+    const name = file.slice(0, -3)
+    if (!SKILL_NAME.test(name)) throw new Error(`Invalid prompt skill filename in ${skillsOf(dir)}: ${file}`)
+    skills[name] = readMarkdown(join(skillsOf(dir), file))
+  }
+  const overrides: Record<string, { text: string; base?: string }> = {}
+  for (const file of listFiles(overridesOf(dir), MARKDOWN_FILE, true)) {
+    const partKey = file.slice(0, -3), path = join(overridesOf(dir), file)
+    const parsed = parseOverrideMarkdown(readFileSync(path, 'utf8'), path)
+    const part = builtInPart(partKey)
+    if (part) {
+      if (!parsed.text.trim()) throw new Error(`Invalid prompt override (${path}): part "${partKey}" cannot be empty`)
+      const missing = (part.placeholders ?? []).filter(placeholder => !parsed.text.includes(placeholder))
+      if (missing.length) throw new Error(`Invalid prompt override (${path}): part "${partKey}" must keep ${missing.join(', ')}`)
+    }
+    overrides[partKey] = parsed
+  }
+  const section = (name: typeof TEAM_SECTIONS[number]) => readMarkdown(join(promptsDir, `${name}.md`))
+  return parseZod(PromptConfigSchema, { communication: section('communication'), scope: section('scope'), delivery: section('delivery'), skills,
+    ...(Object.keys(overrides).length ? { overrides } : {}) }, 'prompts', promptsDir)
+}
+
 /**
  * Load and strictly validate all settings and prompts from `dir`.
  * Requires `dir` and all core files (`eval.yaml`, `executor.yaml`, `policy.yaml`, `sources/github.yaml`,
  * `prompts/communication.md`, `prompts/scope.md`, `prompts/delivery.md`) to exist; optional files (`sources/feishu.yaml`,
  * other `sources/<id>.yaml`, `prompts/skills/*.md`, `prompts/overrides/**\/*.md`) are loaded when present.
- * Unrelated files such as `.git/` or `README.md` are ignored.
+ * Any of them may be a symlink. Unrelated files such as `.git/` or `README.md` are ignored.
  */
 export function loadConfigDir(dir: string): { settings: ConfigSettings; prompts: PromptConfig } {
-  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+  if (!isDirectory(dir)) {
     throw new Error(`Configuration directory does not exist: ${dir}. Run "node lib/seed.js --init ${dir}" for a new setup or "node lib/seed.js --export <db-path> --config-dir ${dir}" to migrate an existing database.`)
   }
-  const missing: string[] = []
-  const requireYaml = (subDir: string, stem: string, label: string): string | undefined => {
-    const found = resolveYamlPath(subDir, stem)
-    if (!found) missing.push(label)
-    return found
-  }
-  const evalPath = requireYaml(dir, 'eval', 'eval.yaml')
-  const executorPath = requireYaml(dir, 'executor', 'executor.yaml')
-  const policyPath = requireYaml(dir, 'policy', 'policy.yaml')
   const sourcesDir = join(dir, 'sources')
-  const githubPath = existsSync(sourcesDir) && statSync(sourcesDir).isDirectory()
-    ? requireYaml(sourcesDir, 'github', 'sources/github.yaml')
-    : (missing.push('sources/github.yaml'), undefined)
-  const promptsDir = join(dir, 'prompts')
-  const teamPaths = Object.fromEntries(TEAM_SECTIONS.map(section => {
-    const path = join(promptsDir, `${section}.md`)
-    if (!existsSync(path) || !statSync(path).isFile()) missing.push(`prompts/${section}.md`)
-    return [section, path]
-  })) as Record<typeof TEAM_SECTIONS[number], string>
+  const paths = { eval: resolveYamlPath(dir, 'eval'), executor: resolveYamlPath(dir, 'executor'), policy: resolveYamlPath(dir, 'policy'),
+    github: resolveYamlPath(sourcesDir, 'github') }
+  const missing = [...(['eval', 'executor', 'policy'] as const).filter(name => !paths[name]).map(name => `${name}.yaml`),
+    ...paths.github ? [] : ['sources/github.yaml'],
+    ...TEAM_SECTIONS.filter(section => !statSync(join(dir, 'prompts', `${section}.md`), { throwIfNoEntry: false })?.isFile()).map(section => `prompts/${section}.md`)]
   if (missing.length) {
     throw new Error(`Configuration directory ${dir} is missing required file(s): ${missing.join(', ')}. Run "node lib/seed.js --init ${dir}" or "node lib/seed.js --export <db-path> --config-dir ${dir}".`)
   }
-
-  const evalConfig = parseZod(EvalConfigSchema, readYamlObject(evalPath!, 'eval.yaml'), 'eval.yaml', evalPath!)
-  const executor = parseZod(ExecutorConfigSchema, readYamlObject(executorPath!, 'executor.yaml'), 'executor.yaml', executorPath!)
-  const policy = validatePolicyFile(readYamlObject(policyPath!, 'policy.yaml'), policyPath!)
-
-  // Load `sources/github.yaml` plus any additional `sources/<id>.yaml` files.
-  const sources: Settings['sources'] = {
-    github: validateSourceInstance('github', readYamlObject(githubPath!, 'sources/github.yaml'), githubPath!),
+  const sources: Record<string, unknown> = {}
+  for (const file of listFiles(sourcesDir, YAML_FILE)) {
+    const id = file.replace(YAML_FILE, '')
+    if (!SOURCE_ID.test(id)) throw new Error(`Invalid source config filename in ${sourcesDir}: ${file} (source id must match ${SOURCE_ID})`)
+    if (id in sources) throw new Error(`Duplicate configuration files for source ${id} in ${sourcesDir}`)
+    sources[id] = readBlock(`source:${id}`, join(sourcesDir, file))
   }
-  const seenSourceStems = new Set<string>(['github'])
-  for (const entry of readdirSync(sourcesDir, { withFileTypes: true })) {
-    if (entry.name.startsWith('.') || !entry.isFile()) continue
-    const match = /^(.+)\.(ya?ml)$/.exec(entry.name)
-    if (!match) continue
-    const stem = match[1]!
-    if (!SOURCE_ID.test(stem)) {
-      throw new Error(`Invalid source config filename in ${sourcesDir}: ${entry.name} (source id must match ${SOURCE_ID})`)
-    }
-    if (stem === 'github') continue
-    if (seenSourceStems.has(stem)) {
-      throw new Error(`Duplicate configuration files for source ${stem} in ${sourcesDir}`)
-    }
-    seenSourceStems.add(stem)
-    const path = join(sourcesDir, entry.name)
-    sources[stem] = validateSourceInstance(stem, readYamlObject(path, `sources/${entry.name}`), path)
-  }
-
-  // Validate merged settings with `SettingsSchema`.
-  const parsedSettings = SettingsSchema.parse({ paused: false, eval: evalConfig, executor, policy, sources })
-  const { paused: _paused, ...settings } = parsedSettings
-
-  // Load prompts: required team sections + optional skills & overrides.
-  const skills: Record<string, string> = {}
-  const skillsDir = join(promptsDir, 'skills')
-  if (existsSync(skillsDir) && statSync(skillsDir).isDirectory()) {
-    for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
-      if (entry.name.startsWith('.') || !entry.isFile() || !entry.name.endsWith('.md')) continue
-      const name = entry.name.slice(0, -3)
-      if (!SKILL_NAME.test(name)) {
-        throw new Error(`Invalid prompt skill filename in ${skillsDir}: ${entry.name}`)
-      }
-      skills[name] = readMarkdown(join(skillsDir, entry.name))
-    }
-  }
-
-  const overrides: Record<string, { text: string; base?: string }> = {}
-  const overridesDir = join(promptsDir, 'overrides')
-  if (existsSync(overridesDir) && statSync(overridesDir).isDirectory()) {
-    for (const rel of listMarkdownFiles(overridesDir)) {
-      const partKey = rel.slice(0, -3)
-      const fullPath = join(overridesDir, ...rel.split('/'))
-      const parsed = parseOverrideMarkdown(readFileSync(fullPath, 'utf8'), fullPath)
-      const part = builtInPart(partKey)
-      if (part) {
-        if (!parsed.text.trim()) throw new Error(`Invalid prompt override (${fullPath}): part "${partKey}" cannot be empty`)
-        const missingPlaceholders = (part.placeholders ?? []).filter(placeholder => !parsed.text.includes(placeholder))
-        if (missingPlaceholders.length) {
-          throw new Error(`Invalid prompt override (${fullPath}): part "${partKey}" must keep ${missingPlaceholders.join(', ')}`)
-        }
-      }
-      overrides[partKey] = parsed
-    }
-  }
-
-  const prompts = parseZod(PromptConfigSchema, {
-    communication: readMarkdown(teamPaths.communication),
-    scope: readMarkdown(teamPaths.scope),
-    delivery: readMarkdown(teamPaths.delivery),
-    skills,
-    ...(Object.keys(overrides).length ? { overrides } : {}),
-  }, 'prompts', promptsDir)
-
-  return { settings, prompts }
+  const { paused: _paused, ...settings } = SettingsSchema.parse({ paused: false, eval: readBlock('eval', paths.eval!),
+    executor: readBlock('executor', paths.executor!), policy: readBlock('policy', paths.policy!), sources })
+  return { settings, prompts: readPrompts(dir) }
 }
 
-/** Write a complete configuration (all settings blocks + prompts) into `dir`. */
+/** The file `block` is saved to, and its content under `settings`. */
+function blockChange(dir: string, block: SettingsBlock, settings: ConfigSettings): FileChange {
+  if (block === 'eval') return { path: writableYamlPath(dir, 'eval'), content: serializeEval(settings.eval) }
+  if (block === 'executor') return { path: writableYamlPath(dir, 'executor'), content: serializeExecutor(settings.executor) }
+  if (block === 'policy') return { path: writableYamlPath(dir, 'policy'), content: serializePolicy(settings.policy) }
+  const id = block.startsWith('source:') ? block.slice('source:'.length) : undefined
+  const instance = id === undefined ? undefined : settings.sources[id]
+  if (id === undefined || !instance) throw new UserError('unknownBlock', { block })
+  return { path: writableYamlPath(join(dir, 'sources'), id), content: serializeSource(instance) }
+}
+
+/** The prompt files of `config`: `communication`, `scope`, `delivery`, `skills` and `overrides`. */
+function promptChanges(dir: string, config: PromptConfig): FileChange[] {
+  const override = (part: string) => {
+    if (!OVERRIDE_KEY.test(part)) throw new Error(`Invalid prompt override part: ${part}`)
+    return `${join(overridesOf(dir), ...part.split('/'))}.md`
+  }
+  return [...TEAM_SECTIONS.map(section => ({ path: join(dir, 'prompts', `${section}.md`), content: formatMarkdown(config[section]) })),
+    ...Object.entries(config.skills).map(([name, text]) => ({ path: join(skillsOf(dir), `${name}.md`), content: formatMarkdown(text) })),
+    ...Object.entries(config.overrides ?? {}).map(([part, value]) => ({ path: override(part), content: formatOverrideMarkdown(value) }))]
+}
+
+/**
+ * Write a complete configuration (all settings blocks and prompts) into `dir`, keeping every other file there, and check that
+ * it loads; when it does not, `dir` is left as it was.
+ */
 export function writeConfigDir(dir: string, settings: ConfigSettings, prompts: PromptConfig): void {
-  mkdirSync(dir, { recursive: true })
-  writeFileAtomic(writableYamlPath(dir, 'eval'), serializeEval(settings.eval))
-  writeFileAtomic(writableYamlPath(dir, 'executor'), serializeExecutor(settings.executor))
-  writeFileAtomic(writableYamlPath(dir, 'policy'), serializePolicy(settings.policy))
-  const sourcesDir = join(dir, 'sources')
-  mkdirSync(sourcesDir, { recursive: true })
-  for (const [id, instance] of Object.entries(settings.sources)) {
-    writeFileAtomic(writableYamlPath(sourcesDir, id), serializeSource(instance))
-  }
-  writePromptFiles(dir, prompts)
+  const blocks: SettingsBlock[] = ['eval', 'executor', 'policy', ...Object.keys(settings.sources).map(id => `source:${id}` as const)]
+  applyChanges([...blocks.map(block => blockChange(dir, block, settings)), ...promptChanges(dir, prompts)], () => { loadConfigDir(dir) })
 }
 
-/** Write all prompt Markdown files (`communication`, `scope`, `delivery`, `skills`, `overrides`), removing deleted optional files. */
-export function writePromptFiles(dir: string, config: PromptConfig): void {
-  const promptsDir = join(dir, 'prompts')
-  mkdirSync(promptsDir, { recursive: true })
-  for (const section of TEAM_SECTIONS) {
-    writeFileAtomic(join(promptsDir, `${section}.md`), formatMarkdown(config[section]))
-  }
-
-  // Sync optional skills directory.
-  const skillsDir = join(promptsDir, 'skills')
-  const desiredSkills = new Set(Object.keys(config.skills))
-  if (desiredSkills.size > 0) {
-    mkdirSync(skillsDir, { recursive: true })
-    for (const [name, text] of Object.entries(config.skills)) {
-      writeFileAtomic(join(skillsDir, `${name}.md`), formatMarkdown(text))
-    }
-  }
-  if (existsSync(skillsDir) && statSync(skillsDir).isDirectory()) {
-    for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
-      if (entry.name.startsWith('.') || !entry.isFile() || !entry.name.endsWith('.md')) continue
-      const name = entry.name.slice(0, -3)
-      if (!desiredSkills.has(name)) unlinkSync(join(skillsDir, entry.name))
-    }
-    pruneEmptyDirs(skillsDir, promptsDir)
-  }
-
-  // Sync optional overrides directory.
-  const overridesDir = join(promptsDir, 'overrides')
-  const desiredOverrides = new Map(Object.entries(config.overrides ?? {}))
-  if (desiredOverrides.size > 0) {
-    mkdirSync(overridesDir, { recursive: true })
-    for (const [partKey, override] of desiredOverrides) {
-      const target = join(overridesDir, ...partKey.split('/')) + '.md'
-      writeFileAtomic(target, formatOverrideMarkdown(override))
-    }
-  }
-  if (existsSync(overridesDir) && statSync(overridesDir).isDirectory()) {
-    for (const rel of listMarkdownFiles(overridesDir)) {
-      const partKey = rel.slice(0, -3)
-      if (!desiredOverrides.has(partKey)) {
-        const fullPath = join(overridesDir, ...rel.split('/'))
-        unlinkSync(fullPath)
-        pruneEmptyDirs(dirname(fullPath), overridesDir)
-      }
-    }
-    pruneEmptyDirs(overridesDir, promptsDir)
-  }
-}
-
-/** Check whether `dir` already contains any core configuration file (used by `--init` / `--write` to avoid clobbering). */
+/** Check whether `dir` already holds any file dsh-superagent would load (used by `--init`, `--write` and `--export` to avoid clobbering). */
 export function hasConfigFiles(dir: string): boolean {
-  if (!existsSync(dir)) return false
-  return Boolean(
-    resolveYamlPath(dir, 'eval')
-    || resolveYamlPath(dir, 'executor')
-    || resolveYamlPath(dir, 'policy')
-    || (existsSync(join(dir, 'sources')) && resolveYamlPath(join(dir, 'sources'), 'github'))
-    || TEAM_SECTIONS.some(section => existsSync(join(dir, 'prompts', `${section}.md`))),
-  )
+  return partsOf(dir).some(part => filesOf(dir, part).length > 0)
+}
+
+/** A revision and the fingerprint of the content saved or loaded under it. */
+export interface RevisionMark { revision: number; hash: string }
+/** Where revisions outlive the process: the Store keeps them in SQLite. */
+export interface RevisionLedger {
+  get(name: string): RevisionMark | undefined
+  set(name: string, mark: RevisionMark): void
+  /** The revision and content of a part as versions before the config folder last saved it in SQLite. */
+  legacy(name: string): { revision: number; content: unknown } | undefined
 }
 
 /**
  * In-memory holder and atomic file writer for settings blocks and prompt files loaded from `configDir`.
- * Tracks per-block optimistic-concurrency revisions for the process lifetime and blocks every write when read-only.
+ * Tracks a revision per block and for the prompts, which only grows: over restarts through the ledger the Store attaches, and
+ * when a file was edited while dsh-superagent was stopped. Refuses every write when read-only, and those over files edited
+ * since they were loaded.
  */
 export class ConfigStore {
   readonly dir: string
@@ -450,12 +474,18 @@ export class ConfigStore {
   readonly readOnlyReason: ReadOnlyReason | null
   private currentSettings: ConfigSettings
   private currentPrompts: PromptConfig
-  private readonly revisions = new Map<string, number>()
-  private promptRev = 0
+  /** Each part's files as they were when loaded or last saved here; a part without an entry had none. */
+  private readonly disk: Map<ConfigPart, string>
+  private readonly marks = new Map<ConfigPart, RevisionMark>()
+  private readonly edited = new Set<ConfigPart>()
+  private ledger: RevisionLedger | undefined
 
   constructor(dir: string, options: { readOnly?: boolean } = {}) {
+    // Recorded before loading, so an edit in between refuses a later save instead of being undone by it.
+    const disk = new Map(isDirectory(dir) ? partsOf(dir).map(part => [part, diskState(dir, part)] as const) : [])
     const loaded = loadConfigDir(dir)
     this.dir = dir
+    this.disk = disk
     this.currentSettings = loaded.settings
     this.currentPrompts = loaded.prompts
     if (options.readOnly) {
@@ -485,50 +515,95 @@ export class ConfigStore {
     return this.currentPrompts
   }
 
-  /** Current in-memory optimistic-concurrency revision for a settings block (starts at `0`). */
+  /** Continue the revisions `ledger` keeps, advancing those of parts whose content changed since; the Store calls it once, on opening. */
+  attachLedger(ledger: RevisionLedger): void {
+    this.ledger = ledger
+    for (const part of partsOf(this.dir)) this.mark(part)
+  }
+  /** Whether the prompts differ from those of the last run, having been edited on disk since. */
+  promptsEdited(): boolean { return this.edited.has('prompts') }
+
+  private content(part: ConfigPart): unknown {
+    if (part === 'prompts') return this.currentPrompts
+    if (part === 'policy' || part === 'eval' || part === 'executor') return this.currentSettings[part]
+    return this.currentSettings.sources[part.slice('source:'.length)]
+  }
+  /** The part's revision; the first read after a start compares its content with what the ledger has. */
+  private mark(part: ConfigPart): RevisionMark {
+    const known = this.marks.get(part)
+    if (known) return known
+    const hash = fingerprint(this.content(part))
+    const stored = this.ledger?.get(part)
+    const legacy = stored ? undefined : this.ledger?.legacy(part)
+    const last = stored ?? (legacy && { revision: legacy.revision, hash: fingerprint(legacy.content) })
+    const changed = last !== undefined && last.hash !== hash
+    if (changed) this.edited.add(part)
+    const mark = { revision: (last?.revision ?? 0) + (changed ? 1 : 0), hash }
+    if (!stored || changed) this.ledger?.set(part, mark)
+    this.marks.set(part, mark)
+    return mark
+  }
+  /** Record what was just written as the part's next revision. */
+  private advance(part: ConfigPart, revision: number): number {
+    const mark = { revision: revision + 1, hash: fingerprint(this.content(part)) }
+    this.disk.set(part, diskState(this.dir, part))
+    this.marks.set(part, mark)
+    this.ledger?.set(part, mark)
+    return mark.revision
+  }
+  /** Refuse to write over files edited since they were loaded: only a restart reads such an edit, which the save would undo. */
+  private refuseOverEdits(part: ConfigPart): void {
+    if (diskState(this.dir, part) !== (this.disk.get(part) ?? fingerprint([]))) {
+      throw new UserError('configChangedOnDisk', { files: part === 'prompts' ? 'prompts/' : part.startsWith('source:') ? `sources/${part.slice('source:'.length)}.yaml` : `${part}.yaml` })
+    }
+  }
+
+  /** Optimistic-concurrency revision of a settings block: `0` at first, and never lower than one it had before. */
   blockRevision(block: SettingsBlock | 'pause'): number {
-    return this.revisions.get(block) ?? 0
+    // Pausing is a switch in SQLite that every request sets outright, so it has no revision.
+    return block === 'pause' ? 0 : this.mark(block).revision
   }
 
-  /** Current in-memory optimistic-concurrency revision for prompts (starts at `0`). */
+  /** Optimistic-concurrency revision of the prompts, like `blockRevision`. */
   promptRevision(): number {
-    return this.promptRev
+    return this.mark('prompts').revision
   }
 
-  /** Atomically write one modified settings block to `configDir`, update in-memory state, and advance its block revision. */
+  /**
+   * Atomically write one modified settings block to `configDir`, update in-memory state to what it reads back as, and advance
+   * its revision.
+   * @throws UserError when read-only (`configReadOnly`) or when the block's file was edited since it was loaded (`configChangedOnDisk`).
+   */
   saveBlock(block: SettingsBlock, next: ConfigSettings): number {
     if (this.readOnly) throw new UserError('configReadOnly')
-    const validated = SettingsSchema.parse({ paused: false, ...next })
-    const { paused: _paused, ...clean } = validated
-    if (block === 'eval') {
-      writeFileAtomic(writableYamlPath(this.dir, 'eval'), serializeEval(clean.eval))
-    } else if (block === 'executor') {
-      writeFileAtomic(writableYamlPath(this.dir, 'executor'), serializeExecutor(clean.executor))
-    } else if (block === 'policy') {
-      writeFileAtomic(writableYamlPath(this.dir, 'policy'), serializePolicy(clean.policy))
-    } else if (block.startsWith('source:')) {
-      const id = block.slice('source:'.length)
-      const instance = clean.sources[id]
-      if (!instance) throw new UserError('unknownBlock', { block })
-      const sourcesDir = join(this.dir, 'sources')
-      mkdirSync(sourcesDir, { recursive: true })
-      writeFileAtomic(writableYamlPath(sourcesDir, id), serializeSource(instance))
-    } else {
-      throw new UserError('unknownBlock', { block })
-    }
-    this.currentSettings = clean
-    const revision = this.blockRevision(block) + 1
-    this.revisions.set(block, revision)
-    return revision
+    const { paused: _paused, ...clean } = SettingsSchema.parse({ paused: false, ...next })
+    const change = blockChange(this.dir, block, clean)
+    this.refuseOverEdits(block)
+    const { revision } = this.mark(block)
+    let saved: unknown
+    applyChanges([change], () => { saved = readBlock(block, change.path) })
+    this.currentSettings = block.startsWith('source:')
+      ? { ...clean, sources: { ...clean.sources, [block.slice('source:'.length)]: saved as Settings['sources'][string] } }
+      : { ...clean, [block]: saved }
+    return this.advance(block, revision)
   }
 
-  /** Atomically write all prompt Markdown files to `configDir`, update in-memory state, and advance the prompt revision. */
+  /**
+   * Atomically write all prompt Markdown files to `configDir`, delete those of removed skills and overrides, update in-memory
+   * state to what they read back as, and advance the prompt revision.
+   * @throws UserError like `saveBlock`.
+   */
   savePrompts(config: PromptConfig): number {
     if (this.readOnly) throw new UserError('configReadOnly')
-    const validated = PromptConfigSchema.parse(config)
-    writePromptFiles(this.dir, validated)
-    this.currentPrompts = validated
-    this.promptRev += 1
-    return this.promptRev
+    const writes = promptChanges(this.dir, PromptConfigSchema.parse(config))
+    this.refuseOverEdits('prompts')
+    const { revision } = this.mark('prompts')
+    const wanted = new Set(writes.map(change => change.path))
+    const removed = filesOf(this.dir, 'prompts').filter(path => !wanted.has(path))
+    let saved: PromptConfig | undefined
+    applyChanges([...writes, ...removed.map(path => ({ path, content: null }))], () => { saved = readPrompts(this.dir) })
+    for (const path of removed) pruneEmptyDirs(dirname(path), join(this.dir, 'prompts'))
+    this.currentPrompts = saved!
+    return this.advance('prompts', revision)
   }
 }

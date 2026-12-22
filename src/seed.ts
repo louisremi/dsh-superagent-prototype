@@ -8,11 +8,12 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { hasConfigFiles, normalizeIdentityList, writeConfigDir } from './app/config-store.ts'
-import { PromptConfigSchema, defaultPrompts, type PromptConfig } from './app/prompts.ts'
+import { PromptConfigSchema, defaultPrompts, validatePrompts, type PromptConfig } from './app/prompts.ts'
 import { Store } from './app/store.ts'
 import { FORK_RULES, FORK_RULE_GITHUB_CONFIG, applyForkRules } from './fork-rules.ts'
 import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, RoleModelSchema, RuleSchema, SettingsSchema,
   type RoleModel, type Settings } from './policy.ts'
+import { DEFAULT_PROMPT_MAX_CHARS } from './limits.ts'
 import { feishuKind } from './sources/feishu.ts'
 import { githubKind } from './sources/github.ts'
 import { SourceRegistry } from './sources/registry.ts'
@@ -402,7 +403,7 @@ export function resolveSeedPlan(options: {
 export function writeSeedDatabase(dbPath: string, plan: SeedPlan, configDir?: string, options: { force?: boolean } = {}): string {
   const targetDir = resolve(configDir || process.env.DSH_SUPERAGENT_CONFIG_DIR?.trim() || join(dirname(dbPath), 'config'))
   if (!options.force && hasConfigFiles(targetDir)) {
-    throw new Error(`Configuration directory already contains config files: ${targetDir} (pass --force to overwrite)`)
+    throw new Error(`Configuration directory already contains config files: ${targetDir} (pass --force to overwrite the ones this writes and keep the others)`)
   }
   const defaultPolicy = PolicyConfigSchema.parse({})
   const baseRules = plan.customRules
@@ -410,7 +411,9 @@ export function writeSeedDatabase(dbPath: string, plan: SeedPlan, configDir?: st
     : [...defaultPolicy.rules, ...FORK_RULES.filter(rule => !defaultPolicy.rules.some(existing => existing.id === rule.id))]
   const { paused, ...rest } = plan.settings
   const configSettings = { ...rest, policy: { ...rest.policy, rules: baseRules } }
-  writeConfigDir(targetDir, configSettings, plan.prompts ?? defaultPrompts())
+  // The checks of a save in the panel, so no seeded override is one dsh-superagent would refuse or never apply.
+  const prompts = plan.prompts ? validatePrompts(plan.prompts, {}, DEFAULT_PROMPT_MAX_CHARS) : defaultPrompts()
+  writeConfigDir(targetDir, configSettings, prompts)
   const store = new Store(dbPath)
   try {
     store.setPaused(paused)
@@ -424,7 +427,7 @@ export function writeSeedDatabase(dbPath: string, plan: SeedPlan, configDir?: st
 export function initConfigDir(configDir: string, options: { force?: boolean } = {}): string {
   const targetDir = resolve(configDir)
   if (!options.force && hasConfigFiles(targetDir)) {
-    throw new Error(`Configuration directory already contains config files: ${targetDir} (pass --force to overwrite)`)
+    throw new Error(`Configuration directory already contains config files: ${targetDir} (pass --force to overwrite the ones this writes and keep the others)`)
   }
   const base = SettingsSchema.parse({
     sources: {
@@ -444,7 +447,7 @@ export function exportFromDatabase(dbPath: string, configDir?: string, options: 
   if (!existsSync(dbPath)) throw new Error(`Database file does not exist: ${dbPath}`)
   const targetDir = resolve(configDir || process.env.DSH_SUPERAGENT_CONFIG_DIR?.trim() || join(dirname(dbPath), 'config'))
   if (!options.force && hasConfigFiles(targetDir)) {
-    throw new Error(`Configuration directory already contains config files: ${targetDir} (pass --force to overwrite)`)
+    throw new Error(`Configuration directory already contains config files: ${targetDir} (pass --force to overwrite the ones this writes and keep the others)`)
   }
   const store = new Store(dbPath)
   try {
@@ -455,9 +458,14 @@ export function exportFromDatabase(dbPath: string, configDir?: string, options: 
       ...settings.sources,
       github: settings.sources.github ?? { enabled: true, config: githubKind.schema.parse({}) },
     }
-    const { paused, ...rest } = { ...settings, sources }
-    writeConfigDir(targetDir, rest, legacyPrompts ?? defaultPrompts())
-    store.setPaused(paused)
+    const { paused: _paused, ...rest } = { ...settings, sources }
+    try { writeConfigDir(targetDir, rest, legacyPrompts ?? defaultPrompts()) }
+    catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      throw new Error(`Exported nothing, since dsh-superagent would refuse to load the result: ${reason}. Correct it in the panel of the version that wrote this database, then export again.`, { cause: error })
+    }
+    // Opening the database carried the legacy pause over, unless a person paused or resumed since.
+    const paused = store.paused()
     return { configDir: targetDir, paused, hasLegacySettings: legacySettings !== undefined, hasLegacyPrompts: legacyPrompts !== undefined }
   } finally {
     store.close()

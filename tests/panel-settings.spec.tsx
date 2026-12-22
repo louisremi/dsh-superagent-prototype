@@ -84,6 +84,35 @@ it('disables settings and prompts editing in read-only mode while showing the ba
   expect((find(zh.pauseProcessing, 'button') as HTMLButtonElement).disabled).toBe(false)
 })
 
+it('shows the saved values instead of a kept draft while read-only, and the draft again once writable', async () => {
+  await mount()
+  await click(zh['tab.execution'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  await type(field<HTMLInputElement>(zh.maxWorkers), '9')
+  server.setup.config = { dir: '/srv/git-config', readOnly: true, readOnlyReason: 'configured' }
+  await remount()
+  expect(field<HTMLInputElement>(zh.maxWorkers).value).toBe('3')
+  expect(all('.dt-savebar')).toHaveLength(0)
+  server.setup.config = { dir: '/srv/git-config', readOnly: false, readOnlyReason: null }
+  await remount()
+  expect(field<HTMLInputElement>(zh.maxWorkers).value).toBe('9')
+  expect(all('.dt-savebar')).toHaveLength(1)
+})
+
+it('shows every row of a long list while read-only, whose fieldset would disable the button that opens it', async () => {
+  const allowed = Array.from({ length: 10 }, (_, index) => ({ id: `ou_${index}`, name: `Person ${index}` }))
+  const { policy } = server.settings
+  server.settings = { ...server.settings, policy: { ...policy, sources: { ...policy.sources, feishu: { ...policy.sources.feishu!, allowed } } } }
+  await mount()
+  await click(zh['tab.eval'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  expect(all('.dt-rows-summary')).toHaveLength(1)
+  server.setup.config = { dir: '/srv/git-config', readOnly: true, readOnlyReason: 'configured' }
+  await remount()
+  expect(all('.dt-rows-summary')).toHaveLength(0)
+  expect(all('.dt-rows-item').length).toBeGreaterThanOrEqual(10)
+})
+
 it('shows save and discard only while a settings block has edits, at the end of that block', async () => {
   await mount()
   await click(zh['tab.execution'])

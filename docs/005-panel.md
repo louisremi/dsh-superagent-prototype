@@ -41,7 +41,7 @@ Ticket details show the originating Trigger, Decision and reason, scope and Poli
   An upgrade that changes an overridden default marks it **Default updated** (默认内容已更新). The panel compares the team's text with the new default. Choose **Keep my text** or **Use the new default**. Overrides for removed parts are listed below the tab bar and dropped on the next save.
 - **Deployment:** startup problems with **Check again**, the state directory, the config directory and edit mode (writable or read-only), and machine limits. Saved limits apply without restart. The DeepSeek Harness Plugin Manager exposes the same page.
 
-When `configReadOnly` is enabled (or `configDir` is not writable), **Sources**, **Eval**, **Execution**, and **Prompts** show a read-only banner, hide save controls, and disable edits while keeping rules, fields, and full prompt previews inspectable. Operational **Pause / Resume** on the **Execution** status tab remains enabled.
+When `configReadOnly` is enabled (or `configDir` is not writable), **Sources**, **Eval**, **Execution**, and **Prompts** show a read-only banner, hide save controls, and disable edits while keeping rules, fields, and full prompt previews inspectable. They show the values of the files; an unsaved draft is kept out of sight until the settings are writable again. Operational **Pause / Resume** on the **Execution** status tab remains enabled.
 
 ## Search
 

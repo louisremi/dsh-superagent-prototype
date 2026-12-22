@@ -97,7 +97,9 @@ Copy [examples/profile.cordis.patch.yml](../examples/profile.cordis.patch.yml) t
 | `configReadOnly` | no | Boolean (default `false`; overridden by `DSH_SUPERAGENT_CONFIG_READONLY`). Disables editing settings and prompts from the web panel, tools, and Policy sync so the folder can be versioned in Git. Also activates automatically if `configDir` is not writable |
 | `promptMaxChars`, `admissionContextMaxPages`, `admissionContextTimeoutMs` | no | The largest saved prompt configuration, and how many Thread pages one assessment reads within what time |
 
-Initialize a new config folder before first start with `node lib/seed.js --init <configDir>`, or migrate an existing pre-YAML `orchestrator.sqlite` database with `node lib/seed.js --export <stateDir>/orchestrator.sqlite [--config-dir <configDir>]`. `dsh-superagent` reads the config folder at startup and never auto-writes missing files; editing files on disk takes effect on restart.
+Initialize a new config folder before first start with `node lib/seed.js --init <configDir>`, or migrate an existing pre-YAML `orchestrator.sqlite` database with `node lib/seed.js --export <stateDir>/orchestrator.sqlite [--config-dir <configDir>]`; `--write <db-path>` seeds both from a seed file and the environment. A deployment paused before the migration stays paused. All three refuse a folder that already holds config files; `--force` overwrites the files they write and keeps the others. They check that the result loads and otherwise leave the folder as it was. New files and folders are readable by their owner only (modes `0600` and `0700`), so run the command as the user `dsh-superagent` runs as; a file keeps its mode when it is rewritten.
+
+`dsh-superagent` reads the config folder at startup and never auto-writes missing files. Editing files on disk takes effect on restart, and then has the effects of a save in the panel: open Tickets hear of a Policy change that bears on them, and the main Session of every changed block. Until that restart, a panel save or Policy sync that would overwrite an edited file is refused. Config files may be symlinks, for example into a Git checkout: saves write to the file a link names, and a link to a missing file stops startup. If any folder that holds config files, linked ones included, is not writable, the whole configuration is read-only.
 
 After the first start, edit machine limits in **Settings → Deployment** or the DeepSeek Harness Plugin Manager. Changes apply without restart. `stateDir`, `configDir`, and `configReadOnly` cannot be changed there. Invalid values or unknown configuration keys prevent startup; the log identifies the key.
 
@@ -243,7 +245,7 @@ From an allowed GitHub account, open an Issue or post a comment containing `@<ag
 ## Upgrade
 
 1. Wait until no Executor is in the middle of a turn.
-2. Back up `<stateDir>/orchestrator.sqlite`.
+2. Back up `<stateDir>/orchestrator.sqlite` and the config folder.
 3. Run `git pull && pnpm install && pnpm build`.
 4. Run `scripts/dsh-superagent restart` and inspect its status.
 

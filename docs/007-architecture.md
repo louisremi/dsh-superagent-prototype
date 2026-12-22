@@ -155,7 +155,7 @@ Its interfaces are grouped by purpose:
 - **Domain repositories:** `atomic`, plus `triggers`, `threads`, `tickets` and `decisions`, each with `get`, `save` and list queries. Indexed working sets are `threads.active()`, `tickets.open()`, `tickets.active()` and `read.subscribedThreads`.
 - **Read queries:** `read` serves views, tools and Source polls through methods such as `threadTriggers`, `triggerStats`, `search` and `droppedReplies`. These methods never write.
 - **Source metadata:** `threads.describe` and `threads.patchMeta` update Source-owned Thread metadata.
-- **Operational pause & settings bridge:** `paused` and `setPaused` persist operational pause state in SQLite (`KV.runtime.paused`); `settings`, `saveBlock`, and `blockRevision` delegate to `ConfigStore` (`src/app/config-store.ts`), which loads YAML settings and Markdown prompt files from `configDir` at startup and writes them atomically on UI saves when writable. `readLegacySettings` and `readLegacyPrompts` read pre-YAML snapshots strictly for `seed.ts --export`.
+- **Operational pause & settings bridge:** `paused` and `setPaused` persist operational pause state in SQLite (`KV.runtime.paused`); `settings`, `saveBlock`, and `blockRevision` delegate to `ConfigStore` (`src/app/config-store.ts`), which loads YAML settings and Markdown prompt files from `configDir` at startup and writes them atomically on UI saves when writable. The Store keeps the revisions of `ConfigStore` in SQLite, and with `markApplied` the settings the Engine last worked under; `Settings.applyDiskEdits` compares these with the files at startup. Pre-YAML snapshots are read for `seed.ts --export`, and once on upgrade to continue their revisions and pause.
 - **Outbox receipts:** `replyStatus` and `receipts`, written only by Outbox. Receipt operations are `get`, `waiting`, `behind`, `add`, `settle` and `withdraw`. `behind` checks whether an earlier message for the same Ticket and conversation is waiting with fewer than three failures. A withdrawn message settles with `channelGone` or `channelIgnored`. Read queries expose failed and dropped replies through `failingReplies`, `droppedReplies` and `droppedSince`.
 - **Typed key-value records:** `get`, `set`, `delete` and `keys`, using entries from `KV`.
 
@@ -320,7 +320,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/passes.ts` | Passes, the pass scheduler |
 | `src/app/outbox.ts` | The Outbox: the Engine's `Outbox` port, the receipts and the `reply` effects that send them |
 | `src/app/notices.ts` | The main Session's notices and relays: `eventNotice`, `reportRelay`, `resultRelay` and `followupRelay` |
-| `src/app/config-store.ts` | `ConfigStore`, `loadConfigDir`, `writeConfigDir`, `writePromptFiles` and `hasConfigFiles`: reads/validates YAML settings and Markdown prompt files from `configDir`, holds in-memory revisions, writes atomically, and enforces read-only mode |
+| `src/app/config-store.ts` | `ConfigStore`, `loadConfigDir`, `writeConfigDir` and `hasConfigFiles`: reads/validates YAML settings and Markdown prompt files from `configDir`, following symlinks, tracks revisions, writes all files of a save or none, and refuses writes that are read-only or over files edited since they were loaded |
 | `src/app/store.ts` | The Store, and `Receipt`, a message of the outbox |
 | `src/app/store-read.ts` | `storeReads`: the Store's read queries for the views, the tools and the Sources' polls, which never write |
 | `src/app/migration.ts` | The schema 11 migration: one step from schema 10 that writes every stored record in its current shape |
@@ -409,7 +409,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/stage.spec.ts` | The Ticket stages, row by row |
 | `tests/policy.spec.ts` | Source scope, the gate, the admission table, Mandate revalidation, the Policy version, settings migrations and assessment outcomes |
 | `tests/fork-rules.spec.ts` | Fork only: the fork's rules are valid, and `applyForkRules` adds each rule with the Source switch it needs without replacing an existing rule |
-| `tests/config-store.spec.ts` | `ConfigStore` and `loadConfigDir`: YAML/Markdown loading, `.yml` and shorthand support, strict validation, atomic block/prompt writes, cleanup of deleted skills/overrides, and read-only enforcement |
+| `tests/config-store.spec.ts` | `ConfigStore` and `loadConfigDir`: YAML/Markdown loading, `.yml` and shorthand support, strict validation, atomic block/prompt writes, cleanup of deleted skills/overrides, read-only enforcement, revisions across restarts, edits on disk, file modes and symlinks |
 | `tests/registry.spec.ts` | `SourceRegistry`: instances, validation, Policy parts, Channels and Thread context |
 | `tests/sources.spec.ts` | The Feishu and GitHub Sources on a `SourceContext`: translation, polls and read positions, the pull request rules, health |
 | `tests/commands.spec.ts` | CLI calls as the deployment's accounts, the Channels' answers, and repository-scoped GitHub calls |
@@ -476,6 +476,7 @@ A generated column is computed from its row's JSON and is empty outside its set,
 | Schema | Current schema version |
 | Settings versions | `settings-revision`, `settings-version:<n>`, `settings-block-revision:<block>`; snapshots include origin, Policy version and affected Tickets |
 | Prompt versions | `prompt-revision`, `prompt-version:<n>` |
+| Config folder | `config-revision:<block>` and `config-revision:prompts`, each a revision with the hash of its content; `config-applied`, the settings the Engine last worked under |
 | Main Session | `master-id` |
 | Session prompt history | `session-prompts:<session id>` |
 | Source state | Read positions such as `github-cursor:<number>`, PR CI fingerprints and seen Feishu-topic messages; keys begin with the kind or `thread-` plus a Thread key |
