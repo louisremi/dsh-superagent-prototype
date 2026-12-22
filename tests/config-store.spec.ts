@@ -1,7 +1,8 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ConfigStore, hasConfigFiles, loadConfigDir, writeConfigDir } from '../src/app/config-store.ts'
 import { builtInBase, builtInParts, defaultPrompts } from '../src/app/prompts.ts'
 import { Store } from '../src/app/store.ts'
@@ -238,6 +239,96 @@ describe('revisions across restarts', () => {
       expect([store.blockRevision('eval'), store.blockRevision('executor'), config.promptRevision(), config.promptsEdited()]).toEqual([3, 6, 5, false])
       expect(config.savePrompts(defaultPrompts())).toBe(6)
     })
+  })
+  it('stays ahead of the revisions an earlier version saved after a rollback, and compares with its last settings', () => {
+    const dir = tempDir(), base = SettingsSchema.parse(baseSettings())
+    const legacy = (revision: number, maxWorkers: number) => {
+      const store = new Store(join(dir, 'db'))
+      store.set(KV.settings.version(revision), { revision, savedAt: '', source: 'panel', policyVersion: '', policyChanged: false, notified: [],
+        settings: { ...base, executor: { ...base.executor, maxWorkers } } })
+      store.set(KV.settings.revision, revision); store.set(KV.settings.block('executor'), revision)
+      store.set(KV.prompts.version(revision), { revision, previousRevision: revision - 1, savedAt: '', source: 'panel', config: { ...defaultPrompts(), scope: `Version ${revision}.` } })
+      store.set(KV.prompts.revision, revision)
+      store.close()
+    }
+    const write = (maxWorkers: number, scope: string) =>
+      writeConfigDir(join(dir, 'config'), baseSettings({ executor: { maxWorkers } }), { ...defaultPrompts(), scope })
+    legacy(5, 5)
+    write(5, 'Version 5.')
+    const revisions = (store: Store, config: ConfigStore) => [store.blockRevision('executor'), config.promptRevision()]
+    open(dir, (store, config) => { expect(revisions(store, config)).toEqual([5, 5]); store.markApplied() })
+    legacy(7, 7)
+    write(7, 'Version 7.')
+    open(dir, (store, config) => {
+      expect(revisions(store, config)).toEqual([7, 7])
+      expect(config.promptsEdited()).toBe(false)
+      // The earlier version told Tickets and the main Session of its own saves.
+      expect(store.appliedSettings()!.executor.maxWorkers).toBe(7)
+      store.markApplied()
+    })
+    legacy(9, 9)
+    write(10, 'Edited.')
+    open(dir, (store, config) => { expect(revisions(store, config)).toEqual([10, 10]) })
+    open(dir, (store, config) => { expect(revisions(store, config)).toEqual([10, 10]) })
+  })
+})
+
+describe('config files that are damaged or protected', () => {
+  it('refuses an empty or fully commented-out settings file instead of loading defaults, and takes {} for them', () => {
+    const dir = tempDir()
+    writeConfigDir(dir, baseSettings({ eval: { mode: 'off' } }), defaultPrompts())
+    for (const path of ['policy.yaml', 'eval.yaml', 'executor.yaml', 'sources/github.yaml']) {
+      const file = join(dir, path), before = readFileSync(file, 'utf8')
+      for (const text of ['', '# mode: off\n', '---\n']) {
+        writeFileSync(file, text)
+        expect(() => loadConfigDir(dir)).toThrow(new RegExp(`${path}.*is empty`))
+      }
+      writeFileSync(file, before)
+    }
+    writeFileSync(join(dir, 'eval.yaml'), '{}\n')
+    expect(loadConfigDir(dir).settings.eval.mode).toBe('observe')
+  })
+  it.skipIf(process.getuid?.() === 0)('is read-only when a file is, linked or not, and never replaces one protected since', () => {
+    const dir = tempDir(), file = join(dir, 'policy.yaml'), elsewhere = join(tempDir(), 'eval.yaml')
+    writeConfigDir(dir, baseSettings(), defaultPrompts())
+    renameSync(join(dir, 'eval.yaml'), elsewhere)
+    symlinkSync(elsewhere, join(dir, 'eval.yaml'))
+    const store = new ConfigStore(dir), before = contents(dir)
+    for (const path of [file, elsewhere]) {
+      chmodSync(path, 0o444)
+      expect(new ConfigStore(dir).info()).toMatchObject({ readOnly: true, readOnlyReason: 'unwritable' })
+      if (path === file) {
+        const next = { ...store.settings(false), policy: { ...store.settings(false).policy, rules: [] } }
+        expect(() => store.saveBlock('policy', next)).toThrow(expect.objectContaining({ code: 'configUnwritable' }))
+        expect(contents(dir)).toEqual(before)
+      }
+      chmodSync(path, 0o644)
+    }
+    expect(store.saveBlock('executor', executorWith(store, 5))).toBe(1)
+  })
+  it('says why when a file cannot be replaced, as one mounted on its own into a container', () => {
+    const dir = tempDir()
+    writeConfigDir(dir, baseSettings(), defaultPrompts())
+    const store = new ConfigStore(dir), before = contents(dir)
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw Object.assign(new Error('EBUSY: resource busy or locked, rename'), { code: 'EBUSY' }) })
+    syncBuiltinESMExports()
+    try { expect(() => store.saveBlock('executor', executorWith(store, 5))).toThrow(expect.objectContaining({ code: 'configUnwritable' })) }
+    finally { rename.mockRestore(); syncBuiltinESMExports() }
+    expect(contents(dir)).toEqual(before)
+  })
+  it.skipIf(process.platform !== 'linux')('has a save on the disk before the database records it', () => {
+    const dir = tempDir()
+    writeConfigDir(dir, baseSettings(), defaultPrompts())
+    const store = new ConfigStore(dir), steps: string[] = []
+    const { fsyncSync, renameSync: move } = fs
+    const sync = vi.spyOn(fs, 'fsyncSync').mockImplementation(fd => { steps.push(`sync ${readlinkSync(`/proc/self/fd/${fd}`)}`); fsyncSync(fd) })
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => { steps.push(`rename ${String(from)} ${String(to)}`); move(from, to) })
+    syncBuiltinESMExports()
+    try { store.saveBlock('executor', executorWith(store, 5), record => { steps.push('record'); record() }) }
+    finally { sync.mockRestore(); rename.mockRestore(); syncBuiltinESMExports() }
+    const renamed = steps.findIndex(step => step.endsWith(` ${join(dir, 'executor.yaml')}`)), staged = steps[renamed]!.split(' ')[1]
+    expect(steps.slice(0, renamed)).toContain(`sync ${staged}`)
+    expect(steps.slice(renamed)).toEqual([steps[renamed], `sync ${dir}`, 'record'])
   })
 })
 

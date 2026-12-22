@@ -42,6 +42,7 @@ export const USER_ERRORS = {
   configReadOnly: ['refused', 'Configuration is read-only; edit the files in the config folder and restart dsh-superagent'],
   configChangedOnDisk: ['refused', '{files} in the config folder changed on disk since dsh-superagent loaded it, and saving would undo that edit; restart dsh-superagent to load it, then save again'],
   configUnloadable: ['refused', 'dsh-superagent would have to restart, and the config folder does not load: {error}. Correct the file, then try again'],
+  configUnwritable: ['refused', 'Nothing was saved, since a file of the config folder cannot be replaced: {error}. Make the file and its folder writable, and mount the whole folder rather than single files into a container; or edit the file yourself, then restart dsh-superagent'],
   senderNotAllowed: ['refused', 'This sender is not authorized to continue or resume this ticket'],
   setupComplete: ['refused', 'Setup is complete'],
   modelUnavailable: ['refused', 'The {block} model is not available: {error}'],

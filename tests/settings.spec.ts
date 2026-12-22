@@ -1,5 +1,5 @@
 /** Concurrency, retry, and validation tests for settings saves, pause toggling, and policy synchronization. */
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { UserError } from '../src/core/index.ts'
@@ -169,4 +169,18 @@ it('refuses a save or check that would restart into a config folder that does no
   // A save that applies live reads no other file.
   expect(await settings.save('source:github', { ...value, config: { ...value.config, pollSeconds: 90 } }, github.revision, 'panel'))
     .toMatchObject({ saved: true, restarting: false })
+})
+
+it('leaves the shims of the commands the settings block, however saves of them overlap', async () => {
+  h = await startRuntime()
+  const { settings, store, machine } = h.runtime
+  const shims = () => readdirSync(join(machine.stateDir, 'worker-bin')).filter(name => name !== 'gh' && name !== 'lark-cli').sort()
+  for (let round = 0; round < 15; round++) {
+    const { executor } = store.settings(), revision = store.blockRevision('executor')
+    const saves = await Promise.allSettled(['a', 'b', 'c'].map(name =>
+      settings.save('executor', { ...executor, blockedCommands: [`${name}-${round}`] }, revision, 'panel')))
+    expect(saves.map(save => save.status).sort()).toEqual(['fulfilled', 'rejected', 'rejected'])
+    for (const save of saves) if (save.status === 'rejected') expect(save.reason).toBeInstanceOf(SettingsConflict)
+    expect(shims()).toEqual(store.settings().executor.blockedCommands)
+  }
 })

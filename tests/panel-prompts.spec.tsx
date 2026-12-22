@@ -226,3 +226,14 @@ it('lists the overrides that name no part this version has, which it does not us
   await mount()
   expect(text()).toContain(zh.promptRemovedParts.replace('{parts}', 'runtime/retired'))
 })
+
+it('opens with a draft an earlier version kept from its history, without naming where it came from', async () => {
+  sessionStorage.setItem(`dsh-superagent/prompts/${server.prompts.masterId}`, JSON.stringify({ value: { ...defaultPrompts(), communication: 'From version 3', overrides: {} },
+    base: { ...defaultPrompts(), overrides: {} }, revision: server.prompts.revision, meta: { from: { revision: 3 }, selection: 'communication' } }))
+  at({ page: 'settings', query: { group: 'prompts' } })
+  await mount()
+  expect(field<HTMLTextAreaElement>(zh.promptBody).value).toBe('From version 3')
+  expect(text()).toContain('1 处修改')
+  await click(zh.discard)
+  expect(field<HTMLTextAreaElement>(zh.promptBody).value).toBe(defaultPrompts().communication)
+})

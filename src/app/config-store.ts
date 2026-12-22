@@ -4,9 +4,9 @@
  * and refuses every write that is read-only or would undo an edit made on disk.
  */
 import { randomBytes } from 'node:crypto'
-import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync,
-  statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join, sep } from 'node:path'
+import { accessSync, closeSync, constants, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync,
+  renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative, sep } from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { z } from 'zod'
 import { UserError, key } from '../core/index.ts'
@@ -41,6 +41,8 @@ const YAML_FILE = /\.ya?ml$/, MARKDOWN_FILE = /\.md$/
 const OVERRIDE_KEY = /^[A-Za-z0-9][A-Za-z0-9_-]*(\/[A-Za-z0-9][A-Za-z0-9_-]*)*$/
 /** Modes of files and folders dsh-superagent creates: allowed lists and the prepare command are for their owner only. */
 const FILE_MODE = 0o600, DIR_MODE = 0o700
+/** What replacing a file fails with when it, its folder or its filesystem is write-protected, or when it is a mount of its own. */
+const UNWRITABLE: ReadonlySet<string> = new Set(['EACCES', 'EPERM', 'EROFS', 'EBUSY'])
 const OverrideFrontmatterSchema = z.object({ base: z.string().trim().min(1).optional() }).strict()
 
 /** Normalize shorthand string entries (e.g. `allowed: ["alice:123"]`) in YAML into `{ id }` records before validation. */
@@ -69,7 +71,8 @@ function parseYamlObject(raw: string, path: string, label: string): Record<strin
   let parsed: unknown
   try { parsed = parseYaml(raw, { strict: true }) }
   catch (error) { throw new Error(`Invalid YAML in ${label} (${path}): ${error instanceof Error ? error.message : String(error)}`, { cause: error }) }
-  if (parsed === null || parsed === undefined) return {}
+  // A truncated file would otherwise pass for one that takes every default, with nobody allowed and no command blocked.
+  if (parsed === null || parsed === undefined) throw new Error(`Invalid ${label} (${path}): the file is empty; restore it, or write {} to take every default`)
   if (typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`Invalid ${label} (${path}): expected a YAML mapping`)
   }
@@ -122,15 +125,35 @@ function realTarget(path: string): string {
   return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ? realpathSync(path) : path
 }
 
+/** Write a new file and have it on the disk, so that no power loss leaves its name on an empty file. */
+function writeDurably(path: string, content: string | Buffer, mode: number): void {
+  const file = openSync(path, 'wx', FILE_MODE)
+  try {
+    writeFileSync(file, content)
+    fchmodSync(file, mode)
+    fsyncSync(file)
+  } finally { closeSync(file) }
+}
+/** Have the renames, new files and deletions in `dir` on the disk. */
+function syncDirectory(dir: string): void {
+  let folder: number
+  try { folder = openSync(dir, 'r') } catch { return /* The folder is gone, or this system opens none. */ }
+  try { fsyncSync(folder) }
+  catch (error) { if (['EIO', 'ENOSPC', 'EDQUOT'].includes(String((error as NodeJS.ErrnoException).code))) throw error /* Others: a filesystem that syncs no folders. */ }
+  finally { closeSync(folder) }
+}
+
 /** A file to write, or to delete when `content` is `null`. */
 interface FileChange { path: string; content: string | null }
 
 /**
  * Apply `changes` together, then run `verify`: every new content is staged beside its file before the first rename, and a
  * failure of any step, `verify` included, puts back every file and folder as it was. Files already holding their content are
- * left alone, an overwritten file keeps its mode, and a symlink is written through.
+ * left alone, an overwritten file keeps its mode, and a symlink is written through. All of it is on the disk before `verify`,
+ * and a file that is itself write-protected is refused, though its folder would allow replacing it.
  */
 function applyChanges(changes: readonly FileChange[], verify: () => void): void {
+  const touched = new Set<string>()
   const scratch: string[] = [], commits: (() => void)[] = [], undo: (() => void)[] = [], removeDirs: (() => void)[] = []
   const sibling = (path: string) => {
     const name = join(dirname(path), `.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)
@@ -141,25 +164,32 @@ function applyChanges(changes: readonly FileChange[], verify: () => void): void 
   try {
     for (const { path, content } of changes) {
       if (content === null) {
+        if (!lstatSync(path).isSymbolicLink()) accessSync(path, constants.W_OK)
         const backup = sibling(path)
+        touched.add(dirname(path))
         commits.push(() => { renameSync(path, backup); undo.push(() => { renameSync(backup, path) }) })
         continue
       }
       const target = realTarget(path), dir = dirname(target)
       const created = mkdirSync(dir, { recursive: true, mode: DIR_MODE })
-      if (created) removeDirs.push(() => { pruneEmptyDirs(dir, dirname(created)) })
+      if (created) {
+        removeDirs.push(() => { pruneEmptyDirs(dir, dirname(created)) })
+        for (let path = dir; path !== dirname(created); path = dirname(path)) touched.add(dirname(path))
+      }
       const exists = existsSync(target)
       if (exists && readFileSync(target, 'utf8') === content) continue
+      if (exists) accessSync(target, constants.W_OK)
       const mode = exists ? statSync(target).mode & 0o777 : FILE_MODE
       const next = sibling(target)
-      writeFileSync(next, content, { encoding: 'utf8', mode: FILE_MODE })
-      chmodSync(next, mode)
+      writeDurably(next, content, mode)
+      touched.add(dir)
       // The backup is staged too, so restoring it is a rename, which needs no space on a full disk.
       const backup = exists ? sibling(target) : undefined
-      if (backup) { copyFileSync(target, backup); chmodSync(backup, mode) }
+      if (backup) writeDurably(backup, readFileSync(target), mode)
       commits.push(() => { renameSync(next, target); undo.push(() => { if (backup) renameSync(backup, target); else unlinkSync(target) }) })
     }
     for (const commit of commits) commit()
+    for (const dir of touched) syncDirectory(dir)
     verify()
   } catch (error) {
     const kept: string[] = []
@@ -168,6 +198,7 @@ function applyChanges(changes: readonly FileChange[], verify: () => void): void 
     if (kept.length) throw new Error(`${error instanceof Error ? error.message : String(error)}; restoring the previous files failed too: ${kept.join('; ')}`, { cause: error })
     cleanUp()
     for (const remove of removeDirs.reverse()) remove()
+    for (const dir of undo.length ? touched : []) { try { syncDirectory(dir) } catch { /* The first error says more. */ } }
     throw error
   }
   cleanUp()
@@ -224,13 +255,13 @@ function partsOf(dir: string): ConfigPart[] {
   return ['policy', 'eval', 'executor', ...[...sources].map(id => `source:${id}` as const), 'prompts']
 }
 
-/** Whether every folder a save may write to is writable: those of the config files, and of the files their symlinks name. */
+/** Whether every config file, and every folder a save may write to, is writable, following the symlinks among them. */
 function checkWritable(dir: string): boolean {
   const files = partsOf(dir).flatMap(part => filesOf(dir, part))
   const folders = new Set([dir, join(dir, 'sources'), join(dir, 'prompts'), skillsOf(dir), overridesOf(dir),
     ...files.flatMap(path => [dirname(path), dirname(realpathSync(path))])].filter(path => existsSync(path)))
-  for (const folder of folders) {
-    try { accessSync(folder, constants.W_OK) }
+  for (const path of [...folders, ...files]) {
+    try { accessSync(path, constants.W_OK) }
     catch { return false }
   }
   return true
@@ -457,11 +488,21 @@ function promptChanges(dir: string, config: PromptConfig): FileChange[] {
 }
 
 /**
- * Write a complete configuration (all settings blocks and prompts) into `dir`, keeping every other file there, and check that
- * it loads; when it does not, or `record`, run after that for what belongs with the folder, fails, `dir` is left as it was.
+ * Write a complete configuration (all settings blocks and prompts) into `dir` and check that it loads; when it does not, or
+ * `record` fails, `dir` is left as it was.
+ * @param options.record - Runs after that check, for what belongs with the folder.
+ * @param options.replace - Deletes the config files this configuration does not have, such as skills of an earlier export;
+ *   without it they stay and are loaded too. Other files stay either way.
+ * @returns The deleted files, relative to `dir`.
  */
-export function writeConfigDir(dir: string, settings: ConfigSettings, prompts: PromptConfig, record: () => void = () => {}): void {
-  applyChanges([...blocksOf(settings).map(block => blockChange(dir, block, settings)), ...promptChanges(dir, prompts)], () => { loadConfigDir(dir); record() })
+export function writeConfigDir(dir: string, settings: ConfigSettings, prompts: PromptConfig,
+  options: { record?: () => void; replace?: boolean } = {}): string[] {
+  const writes = [...blocksOf(settings).map(block => blockChange(dir, block, settings)), ...promptChanges(dir, prompts)]
+  const wanted = new Set(writes.map(change => change.path))
+  const removed = options.replace ? partsOf(dir).flatMap(part => filesOf(dir, part)).filter(path => !wanted.has(path)) : []
+  applyChanges([...writes, ...removed.map(path => ({ path, content: null }))], () => { loadConfigDir(dir); options.record?.() })
+  for (const path of removed) pruneEmptyDirs(dirname(path), dir)
+  return removed.map(path => relative(dir, path)).sort()
 }
 
 /** Check whether `dir` already holds any file dsh-superagent would load (used by `--init`, `--write` and `--export` to avoid clobbering). */
@@ -548,18 +589,21 @@ export class ConfigStore {
     if (part === 'policy' || part === 'eval' || part === 'executor') return this.currentSettings[part]
     return this.currentSettings.sources[part.slice('source:'.length)]
   }
-  /** The part's revision; the first read after a start compares its content with what the ledger has. */
+  /**
+   * The part's revision; the first read after a start compares its content with what the ledger has. An earlier version that
+   * ran again after a rollback counted on by itself, so the higher of its revision and this version's is the last one.
+   */
   private mark(part: ConfigPart): RevisionMark {
-    const known = this.marks.get(part)
-    if (known) return known
+    const current = this.marks.get(part)
+    if (current) return current
     const hash = fingerprint(this.content(part))
-    const stored = this.ledger?.get(part)
-    const legacy = stored ? undefined : this.ledger?.legacy(part)
-    const last = stored ?? (legacy && { revision: legacy.revision, hash: fingerprint(legacy.content) })
-    const changed = last !== undefined && last.hash !== hash
+    const stored = this.ledger?.get(part), legacy = this.ledger?.legacy(part)
+    const known = [...stored ? [stored] : [], ...legacy ? [{ revision: legacy.revision, hash: fingerprint(legacy.content) }] : []]
+    const last = Math.max(0, ...known.map(mark => mark.revision))
+    const changed = known.some(mark => mark.revision === last && mark.hash !== hash)
     if (changed) this.edited.add(part)
-    const mark = { revision: (last?.revision ?? 0) + (changed ? 1 : 0), hash }
-    if (!stored || changed) this.ledger?.set(part, mark)
+    const mark = { revision: last + (changed ? 1 : 0), hash }
+    if (stored?.revision !== mark.revision || stored.hash !== hash) this.ledger?.set(part, mark)
     this.marks.set(part, mark)
     return mark
   }
@@ -584,6 +628,8 @@ export class ConfigStore {
       this.marks.set(part, last)
       if (disk === undefined) this.disk.delete(part)
       else this.disk.set(part, disk)
+      const { code, message } = error as NodeJS.ErrnoException
+      if (UNWRITABLE.has(String(code))) throw new UserError('configUnwritable', { error: message })
       throw error
     }
     return last.revision + 1

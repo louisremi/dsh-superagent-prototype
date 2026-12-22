@@ -414,10 +414,10 @@ export function writeSeedDatabase(dbPath: string, plan: SeedPlan, configDir?: st
   // The checks of a save in the panel, so no seeded override is one dsh-superagent would refuse or never apply.
   const prompts = plan.prompts ? validatePrompts(plan.prompts, {}, DEFAULT_PROMPT_MAX_CHARS) : defaultPrompts()
   // A folder without its pause would start unpaused, so neither stays without the other.
-  writeConfigDir(targetDir, configSettings, prompts, () => {
+  writeConfigDir(targetDir, configSettings, prompts, { record: () => {
     const store = new Store(dbPath)
     try { store.setPaused(paused) } finally { store.close() }
-  })
+  } })
   return targetDir
 }
 
@@ -438,14 +438,18 @@ export function initConfigDir(configDir: string, options: { force?: boolean } = 
   return targetDir
 }
 
-/** Export legacy SQLite settings and prompts from `dbPath` into a YAML/Markdown config folder without deleting legacy KV rows. */
+/**
+ * Export legacy SQLite settings and prompts from `dbPath` into a YAML/Markdown config folder without deleting legacy KV rows.
+ * With `force` the folder holds exactly what the database does: config files it does not have, such as a skill of an earlier
+ * export deleted since, are deleted and listed as `removed`.
+ */
 export function exportFromDatabase(dbPath: string, configDir?: string, options: { force?: boolean } = {}): {
-  configDir: string; paused: boolean; hasLegacySettings: boolean; hasLegacyPrompts: boolean
+  configDir: string; paused: boolean; hasLegacySettings: boolean; hasLegacyPrompts: boolean; removed: string[]
 } {
   if (!existsSync(dbPath)) throw new Error(`Database file does not exist: ${dbPath}`)
   const targetDir = resolve(configDir || process.env.DSH_SUPERAGENT_CONFIG_DIR?.trim() || join(dirname(dbPath), 'config'))
   if (!options.force && hasConfigFiles(targetDir)) {
-    throw new Error(`Configuration directory already contains config files: ${targetDir} (pass --force to overwrite the ones this writes and keep the others)`)
+    throw new Error(`Configuration directory already contains config files: ${targetDir} (pass --force to replace them, which deletes the skills, overrides and Sources the database does not have)`)
   }
   const store = new Store(dbPath)
   try {
@@ -457,14 +461,15 @@ export function exportFromDatabase(dbPath: string, configDir?: string, options: 
       github: settings.sources.github ?? { enabled: true, config: githubKind.schema.parse({}) },
     }
     const { paused: _paused, ...rest } = { ...settings, sources }
-    try { writeConfigDir(targetDir, rest, legacyPrompts ?? defaultPrompts()) }
+    let removed: string[]
+    try { removed = writeConfigDir(targetDir, rest, legacyPrompts ?? defaultPrompts(), { replace: options.force }) }
     catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       throw new Error(`Exported nothing, since dsh-superagent would refuse to load the result: ${reason}. Correct it in the panel of the version that wrote this database, then export again.`, { cause: error })
     }
     // Opening the database carried the legacy pause over, unless a person paused or resumed since.
     const paused = store.paused()
-    return { configDir: targetDir, paused, hasLegacySettings: legacySettings !== undefined, hasLegacyPrompts: legacyPrompts !== undefined }
+    return { configDir: targetDir, paused, hasLegacySettings: legacySettings !== undefined, hasLegacyPrompts: legacyPrompts !== undefined, removed }
   } finally {
     store.close()
   }

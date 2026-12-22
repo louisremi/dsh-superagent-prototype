@@ -99,7 +99,7 @@ export class Store implements Repositories {
           this.addColumns()
           if (migrating) migrateTo11(this)
           if (version !== SCHEMA_VERSION) this.set(KV.store.schema, SCHEMA_VERSION)
-          this.keepLegacyPause()
+          this.takeOverLegacy()
         })
       } catch (error) {
         if (!migrating) throw error
@@ -202,11 +202,13 @@ export class Store implements Repositories {
    * Carry the pause of settings saved in SQLite, before the config folder, over to its own record, however the folder was made.
    * Again only when the earlier version saved settings since, as it does when `seed.js --export` ran before the upgrade.
    */
-  private keepLegacyPause(): void {
+  private takeOverLegacy(): void {
     const revision = this.get(KV.settings.revision), copied = this.get(KV.runtime.pauseCopied)
     if (revision === undefined || revision === copied) return
     const paused: unknown = new Versions<SettingsVersion>(this, KV.settings.revision, KV.settings.version).current()?.settings.paused
     if (typeof paused === 'boolean' && (copied !== undefined || this.get(KV.runtime.paused) === undefined)) this.setPaused(paused)
+    // The earlier version ran again, and worked under and told of the settings it saved: compare the config folder with those.
+    if (copied !== undefined) this.delete(KV.config.applied)
     this.set(KV.runtime.pauseCopied, revision)
   }
   /** A settings block's or the prompts' last revision and content saved in SQLite, before the config folder, if any. */

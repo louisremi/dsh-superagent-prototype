@@ -199,15 +199,29 @@ export class Settings {
     // Write the worker command shims first, so a command the saved settings block is one no worker still finds.
     const blocked = candidate.executor.blockedCommands
     const shims = blocked.join(' ') !== current.executor.blockedCommands.join(' ')
-    try {
-      if (shims) await this.host.setup.blockCommands(blocked)
-      if (stale()) throw new SettingsConflict('Settings changed during the checks. Reload before saving.')
-      return await this.record(block, version => rules.merge(version, parsed, id), origin)
-    } catch (error) {
-      // Back to the shims of the settings in force; the save's own error is the one to report.
-      if (shims) await this.host.setup.blockCommands(store.settings().executor.blockedCommands).catch(() => {})
-      throw error
-    }
+    const refuseStale = () => { if (stale()) throw new SettingsConflict('Settings changed during the checks. Reload before saving.') }
+    const record = () => { refuseStale(); return this.record(block, version => rules.merge(version, parsed, id), origin) }
+    if (!shims) return record()
+    return this.withShims(async () => {
+      // Another save may have finished while this one waited for its turn; then its shims are the ones to keep.
+      refuseStale()
+      try {
+        await this.host.setup.blockCommands(blocked)
+        return await record()
+      } catch (error) {
+        // Back to the shims of the settings in force; the save's own error is the one to report.
+        await this.host.setup.blockCommands(store.settings().executor.blockedCommands).catch(() => {})
+        throw error
+      }
+    })
+  }
+  /** The last save that writes shims, settled once it is done. */
+  private shimWrites: Promise<unknown> = Promise.resolve()
+  /** Runs `save` once every earlier one is done, since two that overlap would leave shims that match neither's settings. */
+  private withShims<T>(save: () => Promise<T>): Promise<T> {
+    const result = this.shimWrites.then(save)
+    this.shimWrites = result.catch(() => {})
+    return result
   }
   /** Saves `block` as `merge` puts it into the settings of this moment, with its effects or not at all; see `save`. */
   private async record(block: SettingsBlock, merge: (settings: SettingsValue) => SettingsValue, origin: SettingsOrigin) {

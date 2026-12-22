@@ -14,8 +14,9 @@ import { Button, Icon, Input, SegmentedControl } from './controls.tsx'
 type Tab = 'edit' | 'full'
 type Origin = 'defaults' | { reset: string }
 interface PromptNote { from?: Origin; selection?: string }
-const originText = (t: T, view: PromptsView, from: Origin | undefined): string | undefined => from === undefined ? undefined
-  : from === 'defaults' ? t('promptDraftFromDefaults')
+/** Where a draft came from; one an earlier version kept may name a version of its history, which this one does not have. */
+const originText = (t: T, view: PromptsView, from: Partial<Exclude<Origin, 'defaults'>> | 'defaults' | undefined): string | undefined =>
+  from === 'defaults' ? t('promptDraftFromDefaults') : from?.reset === undefined ? undefined
   : t('promptDraftSectionReset', { part: sectionLabel(t, view, from.reset) })
 
 export function PromptsPage() {

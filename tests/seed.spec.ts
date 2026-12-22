@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { ConfigStore, writeConfigDir } from '../src/app/config-store.ts'
+import { ConfigStore, loadConfigDir, writeConfigDir } from '../src/app/config-store.ts'
 import { Prompts, builtInBase, builtInParts, defaultPrompts } from '../src/app/prompts.ts'
 import { Store } from '../src/app/store.ts'
 import { KV } from '../src/kv.ts'
@@ -339,7 +339,7 @@ describe('writeSeedDatabase, initConfigDir, exportFromDatabase and CLI', () => {
       seedStore.close()
     }
     const result = exportFromDatabase(db, configDir)
-    expect(result).toEqual({ configDir, paused: true, hasLegacySettings: true, hasLegacyPrompts: true })
+    expect(result).toEqual({ configDir, paused: true, hasLegacySettings: true, hasLegacyPrompts: true, removed: [] })
     const config = new ConfigStore(configDir)
     const reopened = new Store(db, () => {}, config)
     try {
@@ -447,6 +447,27 @@ describe('seeding beside existing files', () => {
     expect(() => exportFromDatabase(db, join(dir, 'config'))).toThrow(/feishu\.yaml.*readPageSize/)
     expect(existsSync(join(dir, 'config'))).toBe(false)
   })
+})
+
+it('replaces the config files of an earlier export when forced, and names those it removed', () => {
+  const dir = tempDir(), db = join(dir, 'orchestrator.sqlite'), configDir = join(dir, 'config')
+  const save = (revision: number, sources: Record<string, unknown>, prompts: Partial<ReturnType<typeof defaultPrompts>>) => {
+    const store = new Store(db)
+    store.set(KV.settings.version(revision), { revision, savedAt: '', source: 'panel', policyVersion: '', policyChanged: false, notified: [],
+      settings: SettingsSchema.parse({ sources: { github: { enabled: true, config: {} }, ...sources } }) })
+    store.set(KV.settings.revision, revision)
+    store.set(KV.prompts.version(revision), { revision, previousRevision: null, savedAt: '', source: 'panel', config: { ...defaultPrompts(), ...prompts } })
+    store.set(KV.prompts.revision, revision)
+    store.close()
+  }
+  save(1, { slack: { enabled: true, config: {} } }, { skills: { deploy: 'Deploy.', release: 'Release.' }, overrides: { 'runtime/work': { text: 'Old.', base: 'b' } } })
+  expect(exportFromDatabase(db, configDir).removed).toEqual([])
+  writeFileSync(join(configDir, 'README.md'), 'Ours.\n')
+  save(2, {}, { skills: { release: 'Release.' } })
+  expect(exportFromDatabase(db, configDir, { force: true }).removed).toEqual(['prompts/overrides/runtime/work.md', 'prompts/skills/deploy.md', 'sources/slack.yaml'])
+  const { settings, prompts } = loadConfigDir(configDir)
+  expect([Object.keys(settings.sources), prompts]).toEqual([['github'], { ...defaultPrompts(), skills: { release: 'Release.' } }])
+  expect([existsSync(join(configDir, 'README.md')), existsSync(join(configDir, 'prompts', 'overrides'))]).toEqual([true, false])
 })
 
 it('leaves no config folder behind when the database cannot record the seeded pause', () => {
