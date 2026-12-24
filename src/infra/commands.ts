@@ -1,9 +1,10 @@
-/** Subprocess wrapper for running gh, lark-cli, and git commands under the deployment's configured accounts. */
+/** Runs gh, lark-cli, and git commands, and Slack API calls, under the deployment's configured accounts. */
 import { execFile } from 'node:child_process'
 import { basename } from 'node:path'
 import { promisify } from 'node:util'
 import { z } from 'zod'
-import type { Deployment } from '../deployment.ts'
+import type { Deployment, SlackBot } from '../deployment.ts'
+import { readToken, slackCall, slackDownload } from './slack-api.ts'
 
 const exec = promisify(execFile)
 const TIMEOUT_MS = 90_000
@@ -109,6 +110,27 @@ export class Commands {
     const code = result.error?.code
     if (!result.ok) throw membership(new CliError(`${result.error?.message ?? 'Feishu command failed'}${code ? ` (${code})` : ''}`, code))
     return result.data
+  }
+  private slackBot(): SlackBot {
+    const bot = this.deployment.slack
+    if (!bot) throw new Error('The Slack Source has no working bot')
+    return bot
+  }
+  /**
+   * Calls a Slack Web API method as the bot and validates the answer.
+   * @throws SlackError with Slack's error code when Slack refuses the call.
+   */
+  async slack<T>(schema: z.ZodType<T>, method: string, params: Record<string, unknown> = {}): Promise<T> {
+    return schema.parse(await slackCall(await readToken(this.slackBot().botTokenFile, 'bot'), method, params, this.signal))
+  }
+  /** Downloads a file Slack hosts as the bot, refusing one larger than `maxBytes`. */
+  async slackFile(url: string, maxBytes: number): Promise<Buffer> {
+    return slackDownload(await readToken(this.slackBot().botTokenFile, 'bot'), url, maxBytes, this.signal)
+  }
+  /** Asks for a Socket Mode address with the app-level token, which nothing else uses. */
+  async slackSocket(): Promise<string> {
+    const answer = await slackCall(await readToken(this.slackBot().appTokenFile, 'app'), 'apps.connections.open', {}, this.signal)
+    return z.object({ url: z.url({ protocol: /^wss$/, hostname: /(^|\.)slack\.com$/ }) }).parse(answer).url
   }
   /** Runs `git` on PATH using the agent's isolated git environment and credential helper. */
   async git(args: string[], cwd: string): Promise<string> { return this.run('git', args, cwd) }

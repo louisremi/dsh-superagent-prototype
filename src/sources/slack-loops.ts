@@ -1,0 +1,257 @@
+/** Slack background loops: the Socket Mode connection, history recovery, channel names, and polling of subscribed threads. */
+import { setTimeout as delay } from 'node:timers/promises'
+import { z } from 'zod'
+import { threadKey, type Thread } from '../core/index.ts'
+import type { SlackBot } from '../deployment.ts'
+import type { Tally } from '../infra/commands.ts'
+import { KV } from '../kv.ts'
+import { consumerRetry } from './feishu-loops.ts'
+import { health, type SourceContext } from './host.ts'
+import { cursorAt, POLL_HORIZON_MS, pollThreads as pollEach } from './poll.ts'
+import { slackNames, slackPages } from './slack-read.ts'
+import { isDirect, slackPeople, slackTime, slackTrigger, slackTs, SlackMessageSchema, SOURCE, type SlackMessage } from './slack-trigger.ts'
+import type { SlackConfig } from './slack.ts'
+
+/** When the live connection last started listening; messages before then may have been missed. */
+export interface Live { since: number }
+export const runSlack = (ctx: SourceContext, signal: AbortSignal): Promise<unknown> => {
+  const live: Live = { since: 0 }
+  return Promise.allSettled([watch(ctx, signal, live), recoverLoop(ctx, signal, live), channelNamesLoop(ctx, signal)])
+}
+const enabled = (ctx: SourceContext): SlackConfig | undefined => ctx.config<SlackConfig>(SOURCE)
+const bot = (ctx: SourceContext): SlackBot => {
+  const resolved = ctx.deployment.slack
+  if (!resolved) throw new Error('The Slack Source has no working bot')
+  return resolved
+}
+/** Longest a live message waits for the names of people it mentions; Slack expects its acknowledgement within three seconds. */
+const NAMES_WAIT_MS = 1500
+async function receive(ctx: SourceContext, channelId: string, message: SlackMessage, signal: AbortSignal): Promise<void> {
+  // Decide first whether the message gives a Trigger at all, so others ask Slack for no names.
+  if (!slackTrigger(channelId, message, bot(ctx))) return
+  const people = slackPeople(message).filter(id => id !== message.user && id !== bot(ctx).userId)
+  const names = people.length ? await slackNames(ctx.commands.withSignal(AbortSignal.any([signal, AbortSignal.timeout(NAMES_WAIT_MS)])), people) : new Map<string, string>()
+  signal.throwIfAborted()
+  const trigger = slackTrigger(channelId, message, bot(ctx), names.set(bot(ctx).userId, bot(ctx).name))!
+  await ctx.receive(trigger)
+  const name = ctx.state.get(KV.sources.labels(SOURCE))?.[channelId] ?? channelId
+  const channel = isDirect(channelId) ? { value: { zh: '私信', en: 'Direct message' } } : { value: name }
+  for (const ref of trigger.threads) {
+    const first = ref.id.slice(ref.id.indexOf(':') + 1) === message.ts
+    ctx.threads.describe(threadKey(ref), { ...first && trigger.url ? { url: trigger.url } : {}, facts: { channel } })
+  }
+}
+function available(ctx: SourceContext): boolean {
+  if (ctx.configured() && ctx.deployment.slack) return true
+  const waiting = health('paused', ctx.configured() ? 'slackTokensUnset' : 'setupPending')
+  ctx.report('slack', ctx.problem ? { state: 'paused', detail: ctx.problem.detail } : waiting)
+  return false
+}
+
+/** Keeps one live connection while the Source is on; switching it off closes the connection within five seconds. */
+async function watch(ctx: SourceContext, signal: AbortSignal, live: Live): Promise<void> {
+  await ctx.ready
+  // Setup restarts dsh-superagent once it resolves the bot; until then nothing runs.
+  if (!available(ctx)) return
+  let retry: number | undefined
+  while (!signal.aborted) {
+    if (!enabled(ctx)) {
+      ctx.report('slack', health('paused', 'sourceOff'))
+      await delay(5000, undefined, { signal }).catch(() => {})
+      continue
+    }
+    const running = new AbortController()
+    const check = setInterval(() => { if (!enabled(ctx)) running.abort() }, 5000)
+    const began = Date.now()
+    let failed = false
+    try { await listen(ctx, AbortSignal.any([signal, running.signal]), live) }
+    catch (error) {
+      failed = true
+      if (!signal.aborted && !running.signal.aborted) ctx.report('slack', { state: 'error', detail: String(error) })
+    }
+    finally { clearInterval(check) }
+    if (signal.aborted || running.signal.aborted) continue
+    // Slack replaces connections every few hours and says so; only a failure waits longer each time.
+    retry = failed ? consumerRetry(retry, Date.now() - began) : undefined
+    if (retry) await delay(retry, undefined, { signal }).catch(() => {})
+  }
+}
+const READY_MS = 45_000
+/** Node's WebSocket does not show a connection that died silently, so each is replaced after an hour. */
+const LIFETIME_MS = 3600_000
+const FRAME_MAX = 1_048_576
+const FrameSchema = z.looseObject({ type: z.string(), reason: z.string().optional(), envelope_id: z.string().optional(),
+  payload: z.looseObject({ event: z.looseObject({ type: z.string(), channel: z.string().optional() }).optional() }).optional() })
+/** Listens on one connection until Slack asks for a new one, its hour is over, or `signal` aborts; throws when it fails. */
+async function listen(ctx: SourceContext, signal: AbortSignal, live: Live): Promise<void> {
+  const socket = new WebSocket(await ctx.commands.withSignal(signal).slackSocket())
+  let chain = Promise.resolve(), ready = false
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const listening = () => { ctx.report('slack', { state: 'ready', detail: 'Listening for Slack messages', at: new Date().toISOString() }) }
+      const timer = setTimeout(() => { reject(new Error('Slack Socket Mode did not become ready within 45 seconds')) }, READY_MS)
+      const lifetime = setTimeout(resolve, LIFETIME_MS)
+      const settle = () => { clearTimeout(timer); clearTimeout(lifetime); resolve() }
+      if (signal.aborted) settle()
+      signal.addEventListener('abort', settle, { once: true })
+      socket.addEventListener('error', () => { clearTimeout(timer); clearTimeout(lifetime); reject(new Error(`The Slack Socket Mode connection failed (ready=${ready})`)) })
+      socket.addEventListener('close', event => { clearTimeout(timer); clearTimeout(lifetime); reject(new Error(`Slack closed the Socket Mode connection (${event.code}, ready=${ready})`)) })
+      let failing = false
+      socket.addEventListener('message', event => {
+        // Messages are stored one after the other, in the order Slack sends them.
+        chain = chain.then(async () => {
+          if (signal.aborted) return
+          const text = String(event.data)
+          if (text.length > FRAME_MAX) throw new Error('Slack event exceeds 1 MiB')
+          const frame = FrameSchema.parse(JSON.parse(text))
+          if (frame.type === 'hello') { ready = true; clearTimeout(timer); live.since = Date.now(); listening(); return }
+          if (frame.type === 'disconnect') {
+            // Slack also warns some seconds before it asks for a new connection; the new one takes over at once.
+            if (frame.reason === 'link_disabled') { clearTimeout(lifetime); reject(new Error('Socket Mode is switched off in the Slack app settings')) }
+            else settle()
+            return
+          }
+          const problem = await take(ctx, frame, signal)
+          // Slack sends an envelope again unless it is acknowledged, so that follows the stored Trigger.
+          if (frame.envelope_id && socket.readyState === 1) socket.send(JSON.stringify({ envelope_id: frame.envelope_id }))
+          if (problem) throw new Error(problem)
+          if (failing) { failing = false; listening() }
+        }).catch((error: unknown) => {
+          if (signal.aborted) return
+          failing = true
+          ctx.report('slack', { state: 'error', detail: String(error) })
+        })
+      })
+    })
+  } finally { socket.close(); await chain }
+}
+/** Takes in the message of an envelope; other events are ignored. Returns what makes a message unreadable: it would be so again, so it is acknowledged and reported. */
+async function take(ctx: SourceContext, frame: z.infer<typeof FrameSchema>, signal: AbortSignal): Promise<string | undefined> {
+  const event = frame.type === 'events_api' ? frame.payload?.event : undefined
+  // Events that arrive while the Source is being switched off are dropped.
+  if (event?.type !== 'message' || !event.channel || !enabled(ctx)) return undefined
+  const message = SlackMessageSchema.safeParse(event)
+  if (!message.success) return `Unreadable Slack message: ${message.error.issues[0]?.path.join('.')}`
+  if (isDirect(event.channel)) {
+    ctx.state.set(KV.slack.directs, { ...ctx.state.get(KV.slack.directs), [event.channel]: slackTime(message.data.ts) })
+  }
+  await receive(ctx, event.channel, message.data, signal)
+  return undefined
+}
+
+/** Rereads the names of the channels the bot has joined; throws on failure so the stored list stays. */
+export async function refreshChannelNames(ctx: SourceContext, signal?: AbortSignal): Promise<Record<string, string>> {
+  const commands = ctx.commands.withSignal(signal)
+  const page = z.looseObject({ channels: z.array(z.looseObject({ id: z.string(), name: z.string().nullish() })).default([]),
+    response_metadata: z.looseObject({ next_cursor: z.string().optional() }).nullish() })
+  const names: Record<string, string> = {}
+  const cursors = new Set<string>()
+  let cursor: string | undefined
+  do {
+    const result = await commands.slack(page, 'users.conversations', { types: 'public_channel,private_channel', exclude_archived: true, limit: 200, cursor })
+    for (const channel of result.channels) if (channel.name) names[channel.id] = channel.name
+    cursor = result.response_metadata?.next_cursor || undefined
+    if (cursor && cursors.has(cursor)) throw new Error('Slack channel pagination did not advance')
+    if (cursor) cursors.add(cursor)
+  } while (cursor)
+  ctx.state.set(KV.sources.labels(SOURCE), names)
+  return names
+}
+async function channelNamesLoop(ctx: SourceContext, signal: AbortSignal): Promise<void> {
+  await ctx.ready
+  if (!available(ctx)) return
+  while (!signal.aborted) {
+    if (enabled(ctx)) {
+      try { await refreshChannelNames(ctx, signal) }
+      catch { /* Names are a display aid; the stored list stays until a later read succeeds. */ }
+    }
+    await delay(60_000, undefined, { signal }).catch(() => {})
+  }
+}
+
+async function recoverLoop(ctx: SourceContext, signal: AbortSignal, live: Live): Promise<void> {
+  await ctx.ready
+  if (!available(ctx)) { ctx.report('slack-history', health('paused', 'slackBotMissing')); return }
+  while (!signal.aborted) {
+    const config = enabled(ctx)
+    if (!config) ctx.report('slack-history', health('paused', 'sourceOff'))
+    else await recoverRound(ctx, config, signal, live)
+    await delay(60_000, undefined, { signal }).catch(() => {})
+  }
+}
+/** Recovers the listed channels, and the direct messages with a message in the last two weeks, then polls subscribed threads. */
+export async function recoverRound(ctx: SourceContext, config: SlackConfig, signal: AbortSignal, live: Live): Promise<void> {
+  const now = Date.now()
+  const directs = Object.fromEntries(Object.entries(ctx.state.get(KV.slack.directs) ?? {}).filter(([, at]) => now - Date.parse(at) < POLL_HORIZON_MS))
+  const channels = [...config.channels.map(channel => channel.channelId), ...config.directMessages ? Object.keys(directs) : []]
+  const errors: string[] = []
+  const tally = { skipped: 0 }
+  for (const channelId of channels) {
+    if (signal.aborted) return
+    try { await recoverChannel(ctx, channelId, live, signal, tally) }
+    catch (error) { if (!signal.aborted) errors.push(`${channelId}: ${String(error)}`) }
+  }
+  await pollThreads(ctx, signal, tally)
+  if (signal.aborted) return
+  const skipped = tally.skipped ? `; ${tally.skipped} unreadable messages skipped` : ''
+  ctx.report('slack-history', errors.length ? { state: 'error', detail: errors.join('\n') }
+    : { state: 'ready', detail: `Configured channels and known direct messages recovered${skipped}`, at: new Date().toISOString() })
+}
+/** How long thread replies rely on the live connection alone while it reports no interruption. */
+const THREADS_MS = 3600_000
+/**
+ * Takes in what a channel received since its cursors, which move only once everything was stored. Its history does not hold
+ * thread replies, and reading every thread each minute would exceed Slack's rate, so replies are recovered hourly and whenever
+ * the live connection was renewed: from the threads started in the last two weeks whose latest reply is newer than the cursor.
+ */
+export async function recoverChannel(ctx: SourceContext, channelId: string, live: Live, signal: AbortSignal, tally: Tally = { skipped: 0 }): Promise<void> {
+  const commands = ctx.commands.withSignal(signal)
+  const started = new Date().toISOString(), latest = slackTs(started)
+  const cursor = KV.slack.history(channelId), threadsCursor = KV.slack.threads(channelId)
+  const since = ctx.state.get(cursor), threadsSince = ctx.state.get(threadsCursor)
+  // The first round marks where to start; what the channel held before is not taken in.
+  if (since === undefined || threadsSince === undefined) {
+    ctx.state.set(cursor, since ?? started); ctx.state.set(threadsCursor, threadsSince ?? started)
+    return
+  }
+  const store = async (messages: readonly SlackMessage[], after: string) => {
+    for (const message of messages) {
+      signal.throwIfAborted()
+      if (Number(message.ts) > Number(slackTs(after))) await receive(ctx, channelId, message, signal)
+    }
+  }
+  const read = (oldest: string) => slackPages(commands, 'conversations.history', { channel: channelId, oldest: slackTs(oldest), latest }, signal, tally)
+  const threadsAt = Date.parse(threadsSince)
+  if (live.since < threadsAt && Date.parse(started) - threadsAt < THREADS_MS) await store(await read(since), since)
+  else {
+    const horizon = new Date(Math.min(Date.parse(since), threadsAt - POLL_HORIZON_MS)).toISOString()
+    const messages = await read(horizon)
+    await store(messages, since)
+    for (const { ts, latest_reply } of messages) {
+      if (!latest_reply || Number(latest_reply) <= Number(slackTs(threadsSince))) continue
+      const replies = { channel: channelId, ts, oldest: slackTs(threadsSince), latest }
+      await store((await slackPages(commands, 'conversations.replies', replies, signal, tally)).filter(message => message.ts !== ts), threadsSince)
+    }
+    ctx.state.set(threadsCursor, cursorAt(started))
+  }
+  ctx.state.set(cursor, cursorAt(started))
+}
+
+/** Polls subscribed Slack threads within the polling horizon, so replies the live connection missed become Triggers. */
+export async function pollThreads(ctx: SourceContext, signal: AbortSignal, tally?: Tally): Promise<void> {
+  await pollEach(ctx, SOURCE, () => signal.aborted, thread => pollThread(ctx, thread, signal, tally))
+}
+async function pollThread(ctx: SourceContext, thread: Thread, signal: AbortSignal, tally?: Tally): Promise<void> {
+  // The Source was turned off; the next round polls again.
+  if (!enabled(ctx)) return
+  const [channelId = '', root = ''] = thread.ref.id.split(':')
+  const started = new Date().toISOString(), cursor = KV.slack.seen(thread.key)
+  // A thread's messages from before it was followed are its context, not new Triggers.
+  const oldest = slackTs(ctx.state.get(cursor) ?? thread.createdAt)
+  const messages = await slackPages(ctx.commands.withSignal(signal), 'conversations.replies', { channel: channelId, ts: root, oldest }, signal, tally)
+  for (const message of messages) {
+    signal.throwIfAborted()
+    if (Number(message.ts) > Number(oldest)) await receive(ctx, channelId, message, signal)
+  }
+  ctx.state.set(cursor, cursorAt(started))
+}

@@ -62,4 +62,10 @@ export const KV = {
   feishu: { chats: record<Record<string, boolean>>('feishu-chats'), history: family<string, [chat: string]>('feishu-history:'),
     topics: family<Record<string, string>, [chat: string]>('feishu-history-threads:'),
     seen: family<string[], [thread: string]>('thread-seen:'), initialized: family<boolean, [thread: string]>('thread-initialized:') },
+  /**
+   * Slack Source: direct messages with the time of their last message; each channel's cursors for its history and for replies in
+   * its threads; and the cursor of each polled thread.
+   */
+  slack: { directs: record<Record<string, string>>('slack-directs'), history: family<string, [channel: string]>('slack-history:'),
+    threads: family<string, [channel: string]>('slack-threads:'), seen: family<string, [thread: string]>('slack-seen:') },
 }

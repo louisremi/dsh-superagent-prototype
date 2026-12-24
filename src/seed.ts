@@ -15,6 +15,7 @@ import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, RoleModelSc
   type RoleModel, type Settings } from './policy.ts'
 import { DEFAULT_PROMPT_MAX_CHARS } from './limits.ts'
 import { feishuKind } from './sources/feishu.ts'
+import { slackKind } from './sources/slack.ts'
 import { githubKind } from './sources/github.ts'
 import { SourceRegistry } from './sources/registry.ts'
 
@@ -236,6 +237,7 @@ export function resolveSeedPlan(options: {
   const registry = new SourceRegistry(() => SettingsSchema.parse({}))
   registry.register(githubKind)
   registry.register(feishuKind)
+  registry.register(slackKind)
 
   // --- GitHub Source ---
   const seedGithub = seed?.sources?.github
@@ -319,16 +321,20 @@ export function resolveSeedPlan(options: {
   const envPaused = parseBool(readEnv(env, 'DSH_SUPERAGENT_PAUSED'), 'DSH_SUPERAGENT_PAUSED')
   const paused = envPaused ?? seed?.paused ?? !readyForGithub
 
-  // --- Other Sources (Feishu + any additional sources declared in seed file) ---
+  // --- Other Sources (Feishu, Slack + any additional sources declared in seed file) ---
   const validatedSources: Settings['sources'] = {
     github: registry.validate('github', { enabled: githubEnabled, config: validatedGithubConfig }),
     feishu: registry.validate('feishu', {
       enabled: seed?.sources?.feishu?.enabled ?? false,
       config: seed?.sources?.feishu?.config ?? {},
     }),
+    slack: registry.validate('slack', {
+      enabled: seed?.sources?.slack?.enabled ?? false,
+      config: seed?.sources?.slack?.config ?? {},
+    }),
   }
   for (const [id, entry] of Object.entries(seed?.sources ?? {})) {
-    if (id === 'github' || id === 'feishu') continue
+    if (id === 'github' || id === 'feishu' || id === 'slack') continue
     validatedSources[id] = { enabled: entry.enabled ?? false, config: entry.config ?? {} }
   }
 
