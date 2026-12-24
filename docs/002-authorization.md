@@ -58,7 +58,7 @@ For an unlisted person, the admission table governs admission even on a Thread w
 Each Source's Policy has an admission table. Its rows are receiving scopes:
 
 - **Feishu:** each configured chat, other chats the bot receives mentions from, and direct messages. Other chats are received only when **其他群** is set to **仅 @** on the Feishu card.
-- **Slack:** each configured channel, other channels the bot has joined, and direct messages. Other channels are received only when **Other channels** is set to **@ only** on the Slack card; group direct messages count as channels. Of a conversation that is not received, only messages that mention the bot are stored, as filtered.
+- **Slack:** each configured channel, other channels the bot has joined, and direct messages. Other channels are received only when **Other channels** is set to **@ only** on the Slack card; group direct messages count as channels. Slack sends the bot every message of the conversations it is in. In a channel set to **@ only**, only messages that mention the bot and those of Threads that have Tickets are stored; of a conversation that is not received, only messages that mention the bot, as filtered.
 - **GitHub:** new Issues, new pull requests, comments and the default branch's CI.
 
 A row has up to three cells. Each cell decides whether a message becomes an explicit request, an inferred candidate or nothing:

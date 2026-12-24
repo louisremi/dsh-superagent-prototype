@@ -65,8 +65,8 @@ export const KV = {
     seen: family<string[], [thread: string]>('thread-seen:'), initialized: family<boolean, [thread: string]>('thread-initialized:') },
   /**
    * Slack Source: the bot last found behind the bot token; direct messages with the time of their last message; each channel's cursors for its history and for replies in
-   * its threads; and the cursor of each polled thread.
+   * its threads; the cursor of each polled thread; the shared cursor of direct messages silent for two weeks; and when the Source was last seen switched off.
    */
   slack: { bot: record<KnownSlackBot>('slack-identity'), directs: record<Record<string, string>>('slack-directs'), history: family<string, [channel: string]>('slack-history:'),
-    threads: family<string, [channel: string]>('slack-threads:'), seen: family<string, [thread: string]>('slack-seen:') },
+    threads: family<string, [channel: string]>('slack-threads:'), seen: family<string, [thread: string]>('slack-seen:'), quiet: record<string>('slack-quiet'), off: record<string>('slack-off') },
 }

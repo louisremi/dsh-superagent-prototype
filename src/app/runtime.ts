@@ -106,7 +106,7 @@ export class Runtime extends Service implements SourceHost {
       const report = (error: unknown) => { ctx.logger.warn('dsh-superagent: %s', String(error)) }
       const store = opened = this.store = new Store(join(machine.stateDir, 'orchestrator.sqlite'), report, config)
       const setup = this.setup = new Setup({ context: ctx, machine, lifetime: this.lifetime, restart,
-        slackEnabled: () => !!store.settings().sources.slack?.enabled,
+        assertLoadable: () => { config.assertLoadable() }, slackEnabled: () => !!store.settings().sources.slack?.enabled,
         knownSlack: { get: () => store.get(KV.slack.bot), set: bot => { store.set(KV.slack.bot, bot) } } })
       const deployed = () => setup.configured()
         ? environmentOf({ deployment: setup.deployment, sources: this.sources, settings: store.settings() }) : undefined

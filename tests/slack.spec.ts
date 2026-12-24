@@ -164,9 +164,9 @@ describe('Slack live connection', () => {
     expect(Object.keys(h.store.get(KV.slack.directs) ?? {})).toEqual(['DALICE'])
     // Slack sends the envelope of a message that could not be stored again, so it stays unacknowledged.
     h.receive.mockRejectedValueOnce(new Error('disk full'))
-    live.message('e2', { channel: 'CTEAM', ts: tsAt(1), user: 'UALICE', text: 'two' })
+    live.message('e2', { channel: 'CTEAM', ts: tsAt(1), user: 'UALICE', text: '<@UBOT> two' })
     await vi.waitFor(() => { expect(h.health.slack).toMatchObject({ state: 'error', detail: 'Error: disk full' }) })
-    live.message('e2', { channel: 'CTEAM', ts: tsAt(1), user: 'UALICE', text: 'two' })
+    live.message('e2', { channel: 'CTEAM', ts: tsAt(1), user: 'UALICE', text: '<@UBOT> two' })
     await vi.waitFor(() => { expect(live.acknowledged).toEqual(['e1', 'e2']) })
     expect(h.health.slack).toMatchObject({ state: 'ready' })
     await stop()
@@ -179,7 +179,7 @@ describe('Slack live connection', () => {
     live.message('bad', { channel: 'CTEAM', ts: 'yesterday', user: 'UALICE' })
     await vi.waitFor(() => { expect(h.health.slack).toMatchObject({ state: 'error', detail: expect.stringContaining('Unreadable Slack message: ts') }) })
     live.frame('not json')
-    live.message('good', { channel: 'CTEAM', ts: tsAt(0), user: 'UALICE', text: 'hi' })
+    live.message('good', { channel: 'CTEAM', ts: tsAt(0), user: 'UALICE', text: '<@UBOT> hi' })
     await vi.waitFor(() => { expect(h.health.slack).toMatchObject({ state: 'ready' }) })
     expect(live.acknowledged).toEqual(['bad', 'good'])
     await stop()
@@ -207,15 +207,30 @@ describe('Slack live connection', () => {
     expect(h.store.get(KV.slack.directs)).toBeUndefined()
     await stop()
   })
+  it('stores of an "@ only" channel just the mentions and the Threads that have Tickets', async () => {
+    const h = host(), { stop } = start(h), root = tsAt(-60)
+    h.store.setSettings({ ...h.store.settings(), sources: { ...h.store.settings().sources, slack: { enabled: true, config: { ...h.config, otherChannels: 'mentions' } } } })
+    h.store.threads.save({ key: `slack:CTEAM:${root}`, ref: { source: 'slack', id: `CTEAM:${root}` }, createdAt: new Date().toISOString(), subscriptions: ['ticket'], correlated: [], pending: [], meta: {} })
+    const live = await socket()
+    live.frame({ type: 'hello' })
+    live.message('listed', { channel: 'CTEAM', ts: tsAt(0), user: 'UALICE', text: 'confidential' })
+    live.message('other', { channel: 'CHR', ts: tsAt(1), user: 'UALICE', text: 'confidential too' })
+    live.message('at', { channel: 'CHR', ts: tsAt(2), user: 'UALICE', text: '<@UBOT> hello' })
+    live.message('followed', { channel: 'CTEAM', ts: tsAt(3), thread_ts: root, user: 'UALICE', text: 'and the footer' })
+    live.message('all', { channel: 'COBSERVED', ts: tsAt(4), user: 'UALICE', text: 'observed' })
+    await vi.waitFor(() => { expect(live.acknowledged).toEqual(['listed', 'other', 'at', 'followed', 'all']) })
+    expect(h.texts()).toEqual(['@superagent hello', 'and the footer', 'observed'])
+    await stop()
+  })
   it('opens a new connection at once when Slack asks for one, and waits after a failure', async () => {
     const h = host(), { stop } = start(h)
     const first = await socket()
     first.frame({ type: 'hello' }); first.frame({ type: 'disconnect', reason: 'refresh_requested' })
     const second = await socket(1)
     // The old connection takes messages in until the new one listens.
-    first.message('between', { channel: 'CTEAM', ts: tsAt(0), user: 'UALICE', text: 'between' })
+    first.message('between', { channel: 'CTEAM', ts: tsAt(0), user: 'UALICE', text: '<@UBOT> between' })
     await vi.waitFor(() => { expect(first.acknowledged).toEqual(['between']) })
-    expect([first.readyState, h.texts()]).toEqual([1, ['between']])
+    expect([first.readyState, h.texts()]).toEqual([1, ['@superagent between']])
     second.frame({ type: 'hello' })
     await vi.waitFor(() => { expect(first.readyState).toBe(3) })
     expect(second.readyState).toBe(1)
@@ -232,7 +247,7 @@ describe('Slack live connection', () => {
     slack.routes['apps.connections.open'] = () => ({ error: 'internal_error' })
     first.frame({ type: 'disconnect', reason: 'warning' })
     await vi.waitFor(() => { expect(slack.calls('apps.connections.open')).toHaveLength(2) })
-    first.message('still', { channel: 'CTEAM', ts: tsAt(0), user: 'UALICE', text: 'still here' })
+    first.message('still', { channel: 'CTEAM', ts: tsAt(0), user: 'UALICE', text: '<@UBOT> still here' })
     await vi.waitFor(() => { expect(first.acknowledged).toEqual(['still']) })
     expect(h.health.slack).toMatchObject({ state: 'ready' })
     // Once Slack closes it as well, the failure shows.
@@ -251,7 +266,7 @@ describe('Slack live connection', () => {
     const live = await socket()
     live.frame({ type: 'hello' })
     h.disable()
-    live.message('late', { channel: 'CTEAM', ts: tsAt(0), user: 'UALICE', text: 'hi' })
+    live.message('late', { channel: 'CTEAM', ts: tsAt(0), user: 'UALICE', text: '<@UBOT> hi' })
     await vi.waitFor(() => { expect(live.acknowledged).toEqual(['late']) })
     expect(h.receive).not.toHaveBeenCalled()
     await stop()
@@ -276,7 +291,7 @@ describe('Slack recovery', () => {
   const since = (h: ReturnType<typeof host>, channel: string, minutes: number) => { h.store.set(KV.slack.history(channel), minutesAgo(minutes)); h.store.set(KV.slack.threads(channel), minutesAgo(minutes)) }
   it('marks where to start, then takes in what arrived since, oldest first and once', async () => {
     const h = host()
-    const old = { ts: tsAt(-7200), user: 'UALICE', text: 'before' }, one = { ts: tsAt(-60), user: 'UALICE', text: 'one' }, two = { ts: tsAt(-30), user: 'UALICE', text: 'two' }
+    const old = { ts: tsAt(-7200), user: 'UALICE', text: 'before' }, one = { ts: tsAt(-60), user: 'UALICE', text: '<@UBOT> one' }, two = { ts: tsAt(-30), user: 'UALICE', text: '<@UBOT> two' }
     const slack = fakeSlack(conversations({ CTEAM: [old, one, two] }))
     await recoverChannel(h.context, 'CTEAM', { since: 0 }, never())
     expect(slack.requests).toEqual([])
@@ -284,7 +299,7 @@ describe('Slack recovery', () => {
     // Live and recovered messages are one Trigger.
     h.receiveDirect(triggerOf('CTEAM', one))
     await recoverChannel(h.context, 'CTEAM', { since: 0 }, never())
-    expect(h.texts()).toEqual(['one', 'two'])
+    expect(h.texts()).toEqual(['@superagent one', '@superagent two'])
     expect(h.store.triggers.get(slackTriggerId('CTEAM', one.ts))).toBeDefined()
     expect(slack.calls('conversations.replies')).toEqual([])
     await recoverChannel(h.context, 'CTEAM', { since: 0 }, never())
@@ -320,8 +335,47 @@ describe('Slack recovery', () => {
     expect(slack.calls('conversations.history').map(call => call.channel)).toEqual(['DALICE'])
     expect(h.health['slack-history']).toMatchObject({ state: 'ready', detail: expect.stringContaining('1 unreadable messages skipped') })
   })
+  it('after an interruption, finds a direct message from someone who had not written lately, or ever', async () => {
+    const h = host(), hello = { ts: tsAt(-120), user: 'UALICE', text: 'please fix the login page' }, routes = conversations({ DOLD: [hello], DNEW: [hello], DSILENT: [] })
+    const slack = fakeSlack({ ...routes }), listed = () => slack.calls('users.conversations').length
+    h.store.set(KV.slack.directs, { DOLD: minutesAgo(60 * 24 * 15) })
+    const round = (live = { since: 0 }) => recoverRound(h.context, { ...h.config, channels: [] }, never(), live)
+    // The first round marks where to start.
+    await round()
+    expect([h.texts(), listed()]).toEqual([[], 0])
+    h.store.set(KV.slack.quiet, minutesAgo(5))
+    slack.routes['conversations.history'] = params => params.channel === 'DNEW' ? { error: 'internal_error' } : routes['conversations.history']!(params)
+    await round({ since: Date.now() })
+    expect(h.texts()).toEqual([hello.text])
+    expect(h.health['slack-history']).toMatchObject({ state: 'error', detail: expect.stringContaining('DNEW') })
+    // The one that failed is read again from where it was, without reading the silent ones again.
+    slack.routes['conversations.history'] = routes['conversations.history']!
+    await round()
+    expect([h.texts(), listed()]).toEqual([[hello.text, hello.text], 1])
+    expect(h.receive.mock.calls.map(([trigger]) => trigger.meta.channelId)).toEqual(['DOLD', 'DNEW'])
+    expect(Object.keys(h.store.get(KV.slack.directs)!).sort()).toEqual(['DNEW', 'DOLD'])
+    expect(h.health['slack-history']).toMatchObject({ state: 'ready' })
+  })
+  it('takes nothing in that was sent in a followed Thread while the Source was off', async () => {
+    const h = host(), root = tsAt(-86_400), key = `slack:CTEAM:${root}`
+    h.store.threads.save({ key, ref: { source: 'slack', id: `CTEAM:${root}` }, createdAt: minutesAgo(1000), subscriptions: ['ticket'], correlated: [], pending: [], meta: {} })
+    vi.spyOn(h.context.tickets, 'get').mockReturnValue({ state: 'open' } as never)
+    h.store.set(KV.slack.seen(key), minutesAgo(900)); since(h, 'CTEAM', 900)
+    h.disable()
+    fakeSlack(conversations({}))
+    const controller = new AbortController(), running = runSlack(h.context, controller.signal)
+    await vi.waitFor(() => { expect(h.store.get(KV.slack.off)).toBeDefined() })
+    controller.abort(); await running
+    expect(h.store.get(KV.slack.history('CTEAM'))).toBeUndefined()
+    // Switched off until two minutes ago.
+    h.store.set(KV.slack.off, minutesAgo(2))
+    h.store.setSettings({ ...h.store.settings(), sources: { ...h.store.settings().sources, slack: { enabled: true, config: h.config } } })
+    fakeSlack(conversations({ CTEAM: [{ ts: root, user: 'UALICE', text: 'root' }, { ts: tsAt(-3600), thread_ts: root, user: 'UALICE', text: 'delete the old module' }, { ts: tsAt(-60), thread_ts: root, user: 'UALICE', text: 'new' }] }))
+    await pollThreads(h.context, never())
+    expect(h.texts()).toEqual(['new'])
+  })
   it('starts anew in a channel that is received again', async () => {
-    const h = host(), slack = fakeSlack(conversations({ CTEAM: [{ ts: tsAt(-86_400), user: 'UALICE', text: 'sent while not received' }], DALICE: [] }))
+    const h = host(), slack = fakeSlack(conversations({ CTEAM: [{ ts: tsAt(-86_400), user: 'UALICE', text: '<@UBOT> sent while not received' }], DALICE: [] }))
     h.store.set(KV.slack.directs, { DALICE: minutesAgo(5) })
     since(h, 'CTEAM', 60 * 24 * 30); since(h, 'DALICE', 10)
     const round = (config: Partial<SlackConfig>) => recoverRound(h.context, { ...h.config, ...config }, never(), { since: 0 })

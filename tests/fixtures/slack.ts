@@ -52,7 +52,7 @@ export function conversations(channels: Record<string, Record<string, unknown>[]
       return thread.length ? { has_more: false, messages: thread.filter(message => message.ts === params.ts || within(params)(message)) } : { error: 'thread_not_found' }
     },
     'users.info': ({ user }) => ({ user: { id: user, name: user!.toLowerCase(), team_id: 'T1', profile: { display_name: `Name of ${user}` } } }),
-    'users.conversations': () => ({ channels: [{ id: 'CTEAM', name: 'team' }] }),
+    'users.conversations': ({ types }) => ({ channels: types === 'im' ? Object.keys(channels).filter(id => id.startsWith('D')).map(id => ({ id })) : [{ id: 'CTEAM', name: 'team' }] }),
   }
 }
 /** The sockets opened since the last call, each driven by the test. */

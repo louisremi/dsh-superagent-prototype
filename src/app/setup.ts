@@ -12,6 +12,8 @@ export interface SetupHost {
   readonly machine: Machine
   readonly lifetime: AbortSignal
   restart(): void
+  /** Throws when a restart would find a config folder that does not load. */
+  assertLoadable(): void
   /** Whether the Slack Source is on now, which can change without a restart. */
   slackEnabled(): boolean
   /** The Slack bot found by an earlier start, for one while Slack cannot be reached. */
@@ -83,12 +85,20 @@ export class Setup {
   /** Checks each minute whether Slack, not reached at startup, answers, and restarts to take its Source in. While the Source is off it asks nothing. */
   private async awaitSlack(config: unknown): Promise<void> {
     const { context, lifetime, knownSlack } = this.host
+    let unloadable = ''
     while (!lifetime.aborted) {
       try {
         await delay(60_000, undefined, { signal: lifetime, ref: false })
         if (!this.host.slackEnabled()) continue
         await resolveSlackBot(config, lifetime, knownSlack)
-        if (!lifetime.aborted) this.restart()
+        if (lifetime.aborted) return
+        try { this.host.assertLoadable() }
+        catch (error) {
+          // Someone may be editing it; without the restart, everything but Slack goes on.
+          if (String(error) !== unloadable) context.logger.warn('Slack answers, and dsh-superagent restarts for it once the config folder loads: %s', unloadable = String(error))
+          continue
+        }
+        this.restart()
         return
       } catch (error) {
         if (lifetime.aborted) return

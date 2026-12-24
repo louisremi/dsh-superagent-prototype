@@ -13,10 +13,10 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); waits.length = 0 
 const identity = { url: 'https://acme.slack.com/', user: 'superagent', user_id: 'UBOT', team_id: 'T1', bot_id: 'BBOT' }
 
 it('checks each minute whether an unreachable Slack answers, and restarts once when it does', async () => {
-  let refusals = 2, checks = 0, on = (_check: number) => true
+  let refusals = 2, checks = 0, on = (_check: number) => true, loads = () => {}
   fakeSlack({ 'auth.test': () => refusals-- > 0 ? new Response('', { status: 503 }) : identity, 'apps.connections.open': () => ({ url: 'wss://x.slack.com/' }) })
   const restart = vi.fn(), known = vi.fn<(bot: KnownSlackBot) => void>(), lifetime = new AbortController()
-  const setup = new Setup({ context: { logger: { warn: vi.fn() } } as never, machine: testMachine(), lifetime: lifetime.signal, restart, slackEnabled: () => { checks++; return on(checks) }, knownSlack: { get: () => undefined, set: known } })
+  const setup = new Setup({ context: { logger: { warn: vi.fn() } } as never, machine: testMachine(), lifetime: lifetime.signal, restart, assertLoadable: () => { loads() }, slackEnabled: () => { checks++; return on(checks) }, knownSlack: { get: () => undefined, set: known } })
   const { botTokenFile, appTokenFile } = slackBot()
   const wait = () => (setup as unknown as { awaitSlack(config: unknown): Promise<void> }).awaitSlack({ botTokenFile, appTokenFile })
   await wait()
@@ -30,13 +30,20 @@ it('checks each minute whether an unreachable Slack answers, and restarts once w
   expect(checks).toBe(4)
   await vi.waitFor(() => { expect(restart).toHaveBeenCalledTimes(2) })
   on = () => true
+  // A folder that does not load, as while someone edits it, holds the restart back.
+  let broken = 2
+  waits.length = 0
+  loads = () => { if (broken-- > 0) throw new Error('policy.yaml: invalid') }
+  await wait()
+  expect(waits).toHaveLength(3)
+  await vi.waitFor(() => { expect(restart).toHaveBeenCalledTimes(3) })
   // A refusal is final and shown in place of the outage.
   fakeSlack({ 'auth.test': () => ({ error: 'account_inactive' }) })
   await wait()
   expect(setup.slackProblem).toMatchObject({ code: 'slackAuthFailed' })
   lifetime.abort()
   await wait()
-  expect(restart).toHaveBeenCalledTimes(2)
+  expect(restart).toHaveBeenCalledTimes(3)
 })
 it('starts work without waiting longer than 20 seconds for an allowed list a Source is slow to give', async () => {
   const real = globalThis.setTimeout
@@ -47,6 +54,23 @@ it('starts work without waiting longer than 20 seconds for an allowed list a Sou
   const h = await startRuntime()
   expect(sync).toHaveBeenCalledWith('feishu')
   expect(h.runtime.health.runtime).toMatchObject({ state: 'ready' })
+  await h.stop()
+})
+it('syncs different Sources one after the other, also after one failed', async () => {
+  const h = await startRuntime(), { settings } = h.runtime
+  await vi.waitFor(() => { expect(h.runtime.health['sync:feishu']).toMatchObject({ state: 'ready' }) })
+  vi.spyOn(settings, 'syncable').mockReturnValue(['feishu', 'slack'])
+  let fail = () => {}
+  const once = vi.spyOn(settings as unknown as { syncOnce(id: string): Promise<unknown> }, 'syncOnce')
+    .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = () => { reject(new Error('no answer')) } })).mockResolvedValueOnce({})
+  const first = settings.sync('feishu'), second = settings.sync('slack')
+  await vi.waitFor(() => { expect(once).toHaveBeenCalledTimes(1) })
+  await new Promise(resolve => setImmediate(resolve))
+  expect(once.mock.calls).toEqual([['feishu']])
+  fail()
+  await expect(first).rejects.toThrow('no answer')
+  await second
+  expect(once.mock.calls).toEqual([['feishu'], ['slack']])
   await h.stop()
 })
 it('runs one sync of a Source at a time, which later calls join', async () => {
