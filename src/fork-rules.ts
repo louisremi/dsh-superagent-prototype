@@ -1,15 +1,10 @@
 /**
- * Fork-only Policy rules (louisremi/dsh-superagent-prototype, branch `nasbrico`), kept in one module so upstream rebases touch
- * nothing else. `seedForkRules` adds each rule to an existing deployment once: a rule the operator later edits, disables or
- * deletes in the panel stays as they left it.
+ * Fork-only Policy rules (louisremi/dsh-superagent-prototype, branch `augmented`), kept in one module so upstream rebases
+ * touch nothing else. Included when scaffolding or seeding a new config folder (`src/seed.ts`); startup never mutates
+ * an existing config folder automatically.
  */
-import { policyVersion, type Rule, type Settings } from './policy.ts'
-import { KV, family } from './kv.ts'
-import type { Store } from './app/store.ts'
+import type { Rule, Settings } from './policy.ts'
 import type { GithubConfig } from './sources/github.ts'
-
-/** Marks a fork rule as already offered to this database, by rule id. */
-const SEEDED = family<true>('fork-rule-seeded:')
 
 export const PR_REVIEW_RULE: Rule = {
   id: 'pr-review',
@@ -60,29 +55,14 @@ function withForkRuleGithubConfig(settings: Settings, ruleIds: Iterable<string>)
 }
 
 /**
- * Add each fork rule this database has not been offered yet to the current Policy, as one internal settings revision,
- * together with the Source switches those rules need. A GitHub Source whose config changed advances its block revision
- * too, so a panel holding a stale `source:github` revision cannot save over the seeded switch.
- * A rule whose id the operator already uses is left as it is and only marked as offered.
- * @returns the ids of the rules added.
+ * Add any fork rules not already present in `settings` along with the GitHub Source switches they require.
+ * Used when scaffolding or seeding a fresh config folder (`src/seed.ts`).
  */
-export function seedForkRules(store: Store, rules: readonly Rule[] = FORK_RULES): string[] {
-  return store.atomic(() => {
-    const pending = rules.filter(rule => !store.get(SEEDED(rule.id)))
-    if (!pending.length) return []
-    const settings = store.settings()
-    const added = pending.filter(rule => !settings.policy.rules.some(existing => existing.id === rule.id))
-    if (added.length) {
-      const next = withForkRuleGithubConfig(
-        { ...settings, policy: { ...settings.policy, rules: [...settings.policy.rules, ...added] } },
-        added.map(rule => rule.id),
-      )
-      store.saveSettings(next, { source: 'internal', block: 'policy', policyVersion: policyVersion(next), policyChanged: true, notified: [] })
-      if (next.sources.github !== settings.sources.github) {
-        store.set(KV.settings.block('source:github'), store.blockRevision('source:github') + 1)
-      }
-    }
-    for (const rule of pending) store.set(SEEDED(rule.id), true)
-    return added.map(rule => rule.id)
-  })
+export function applyForkRules(settings: Settings, rules: readonly Rule[] = FORK_RULES): Settings {
+  const added = rules.filter(rule => !settings.policy.rules.some(existing => existing.id === rule.id))
+  if (!added.length) return settings
+  return withForkRuleGithubConfig(
+    { ...settings, policy: { ...settings.policy, rules: [...settings.policy.rules, ...added] } },
+    added.map(rule => rule.id),
+  )
 }

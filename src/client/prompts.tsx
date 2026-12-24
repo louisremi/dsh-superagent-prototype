@@ -1,20 +1,22 @@
-/** Prompts settings group: section/skill editor, full composed prompt preview with diffing, and revision history. */
+/** Prompts settings group: section/skill editor and full composed prompt preview with diffing. */
 import { Fragment, useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import type { ApiResponse } from '../app/api.ts'
 import type { PromptConfig, PromptsView } from './api.ts'
 import { SaveBar, useDraft, type DraftWords } from './draft.tsx'
 import { changedSections, isPart, isSkill, lineDiff, partKey, partText, partWith, sectionLabel, sectionText, skillNameFree, withOverride,
   withOverrides, withSection, withoutSkill, type BuiltInPart, type DiffLine } from './prompt-config.ts'
-import { useAction, usePanel } from './provider.tsx'
-import { errorText, valueLabel, when, type T } from './text.ts'
+import { usePanel } from './provider.tsx'
+import { ReadOnlyBanner } from './settings-kit.tsx'
+import { errorText, valueLabel, type T } from './text.ts'
 import { Hint, LoadState } from './widgets.tsx'
 import { Button, Icon, Input, SegmentedControl } from './controls.tsx'
 
-type Tab = 'edit' | 'full' | 'history'
-type Origin = { revision: number } | 'defaults' | { reset: string }
+type Tab = 'edit' | 'full'
+type Origin = 'defaults' | { reset: string }
 interface PromptNote { from?: Origin; selection?: string }
-const originText = (t: T, view: PromptsView, from: Origin | undefined): string | undefined => from === undefined ? undefined
-  : from === 'defaults' ? t('promptDraftFromDefaults') : 'revision' in from ? t('promptDraftFromHistory', { revision: from.revision })
+/** Where a draft came from; one an earlier version kept may name a version of its history, which this one does not have. */
+const originText = (t: T, view: PromptsView, from: Partial<Exclude<Origin, 'defaults'>> | 'defaults' | undefined): string | undefined =>
+  from === 'defaults' ? t('promptDraftFromDefaults') : from?.reset === undefined ? undefined
   : t('promptDraftSectionReset', { part: sectionLabel(t, view, from.reset) })
 
 export function PromptsPage() {
@@ -30,7 +32,7 @@ function PromptsEditor({ view, reload }: { view: PromptsView; reload: () => Prom
   const { t, call, notify } = usePanel()
   const saved = withOverrides(view.current.config)
   const draft = useDraft<PromptConfig, PromptNote>({ key: `dsh-superagent/prompts/${view.masterId}`, saved, revision: view.revision,
-    reload,
+    readOnly: view.config.readOnly, reload,
     save: async (config, baseRevision) => {
       const result = await call('PUT prompts', { body: { config, baseRevision } })
       notify(t(result.context_delivery === 'pending' ? 'promptSavedPending' : 'saved'))
@@ -51,24 +53,23 @@ function PromptsEditor({ view, reload }: { view: PromptsView; reload: () => Prom
       item === undefined ? name! : name === 'skills' ? `skill/${item}` : name === 'overrides' ? `part/${item}` : name!)).join(t('listSeparator')) }),
     editing: [t('promptsDraftVersion', { revision: draft.revision }), t('promptChanges', { count: changed.length }),
       originText(t, view, draft.meta?.from)].filter(Boolean).join(' · ') }
-  const tabs = [{ value: 'edit' as const, label: t('promptViewEdit') }, { value: 'full' as const, label: t('promptViewFull') },
-    { value: 'history' as const, label: t('promptViewHistory') }]
+  const readOnly = view.config.readOnly
+  const tabs = [{ value: 'edit' as const, label: t('promptViewEdit') }, { value: 'full' as const, label: t('promptViewFull') }]
   const removed = view.defaultChanged.filter(item => item.removed).map(item => item.part)
   return <div className="dt-form">
+    <ReadOnlyBanner config={view.config} />
     <div className="dt-subtabs" role="tablist" aria-label={t('promptViews')}>{tabs.map(item => <button key={item.value} type="button"
       role="tab" className="dt-subtab" aria-selected={tab === item.value} onClick={() => setTab(item.value)}>{item.label}</button>)}</div>
     {removed.length > 0 && <Hint>{t('promptRemovedParts', { parts: removed.join(t('listSeparator')) })}</Hint>}
-    {tab === 'edit' && <PromptSections config={config} view={view} changed={changed} selected={selected} onSelect={select} onEdit={edit} />}
-    {tab === 'full' && <FullPrompt config={config} view={view} dirty={draft.dirty} revision={draft.revision} onEdit={open} />}
-    {tab === 'history' && <PromptHistory key={view.revision} view={view} from={draft.meta?.from}
-      onLoad={(next, from) => edit(withOverrides(next, view.parts), { from })} />}
-    <SaveBar {...draft} words={words} onSave={() => { void draft.submit() }}
-      onDiscard={() => { draft.discard(); reload().catch(failure => notify(errorText(failure))) }} />
+    {tab === 'edit' && <PromptSections config={config} view={view} changed={changed} selected={selected} readOnly={readOnly} onSelect={select} onEdit={edit} />}
+    {tab === 'full' && <FullPrompt config={config} view={view} dirty={draft.dirty} revision={draft.revision} readOnly={readOnly} onEdit={open} />}
+    {!readOnly && <SaveBar {...draft} words={words} onSave={() => { void draft.submit() }}
+      onDiscard={() => { draft.discard(); reload().catch(failure => notify(errorText(failure))) }} />}
   </div>
 }
 
-function PromptSections({ config, view, changed, selected, onSelect, onEdit }: {
-  config: PromptConfig; view: PromptsView; changed: string[]; selected: string; onSelect: (name: string) => void
+function PromptSections({ config, view, changed, selected, readOnly, onSelect, onEdit }: {
+  config: PromptConfig; view: PromptsView; changed: string[]; selected: string; readOnly: boolean; onSelect: (name: string) => void
   onEdit: (next: PromptConfig, note?: PromptNote) => void
 }) {
   const { t } = usePanel()
@@ -79,6 +80,7 @@ function PromptSections({ config, view, changed, selected, onSelect, onEdit }: {
   const unsaved = (section: string) => changed.includes(section) && <span className="dt-changed-dot" aria-label={t('unsaved')} />
   const add = (event: FormEvent) => {
     event.preventDefault()
+    if (readOnly) return
     if (!skillNameFree(name.trim(), config, view)) { setInvalid(true); return }
     const section = `skill/${name.trim()}`
     setName('')
@@ -100,15 +102,15 @@ function PromptSections({ config, view, changed, selected, onSelect, onEdit }: {
       <div className="dt-nav-group">{t('promptSkillsGroup')}</div>
       {Object.keys(config.skills).map(skill => item(`skill/${skill}`, <span>{sectionLabel(t, view, `skill/${skill}`)}{unsaved(
         `skill/${skill}`)}</span>))}
-      <form className="dt-add-skill" onSubmit={add}>
+      {!readOnly && <form className="dt-add-skill" onSubmit={add}>
         <Input value={name} placeholder={t('promptSkillName')} aria-label={t('promptAddSkill')} spellCheck={false}
           onChange={event => { setName(event.target.value); setInvalid(false) }} />
         {invalid && <p className="dt-error" role="alert">{t('promptSkillNameInvalid')}</p>}
         <Button variant="ghost" size="sm" type="submit" icon={<Icon name="plus" />}>{t('promptAddSkillAction')}</Button>
-      </form>
+      </form>}
     </nav>
-    {part ? <BuiltInEditor config={config} view={view} part={part} onEdit={onEdit} />
-      : <TeamEditor config={config} view={view} selected={selected} onSelect={onSelect} onEdit={onEdit} />}
+    {part ? <BuiltInEditor config={config} view={view} part={part} readOnly={readOnly} onEdit={onEdit} />
+      : <TeamEditor config={config} view={view} selected={selected} readOnly={readOnly} onSelect={onSelect} onEdit={onEdit} />}
   </div>
 }
 /** Whether an override was edited from a built-in text that has changed since. */
@@ -116,33 +118,33 @@ const updated = (config: PromptConfig, part: BuiltInPart): boolean => {
   const override = config.overrides?.[part.key]
   return !!override?.base && override.base !== part.base
 }
-function TeamEditor({ config, view, selected, onSelect, onEdit }: {
-  config: PromptConfig; view: PromptsView; selected: string; onSelect: (name: string) => void; onEdit: (next: PromptConfig, note?: PromptNote) => void
+function TeamEditor({ config, view, selected, readOnly, onSelect, onEdit }: {
+  config: PromptConfig; view: PromptsView; selected: string; readOnly: boolean; onSelect: (name: string) => void; onEdit: (next: PromptConfig, note?: PromptNote) => void
 }) {
   const { t } = usePanel()
   const text = sectionText(config, selected) ?? ''
   const fallback = sectionText(view.defaults, selected)
   return <div className="dt-prompt-main">
     <div className="dt-subhead"><h3 className="dt-section-title">{sectionLabel(t, view, selected)}</h3>
-      <span className="dt-actions">{isSkill(selected)
+      {!readOnly && <span className="dt-actions">{isSkill(selected)
         ? <Button variant="outline" size="sm" icon={<Icon name="trash" />} onClick={() => { onEdit(withoutSkill(config, selected),
           { selection: 'communication' }); onSelect('communication') }}>{t('remove')}</Button>
         : <Button variant="outline" size="sm" icon={<Icon name="refresh" />} disabled={fallback === text}
           onClick={() => onEdit(withSection(config, selected, fallback ?? ''), { from: { reset: selected } })}>
           {t('promptResetSection')}
         </Button>}
-    </span></div>
+    </span>}</div>
     <Hint>{t(isSkill(selected) ? 'promptReadBy.skill' : 'promptReadBy.both')}</Hint>
-    <textarea className="dt-textarea dt-mono dt-editor" spellCheck={false} aria-label={t('promptBody')} value={text}
-      onChange={event => onEdit(withSection(config, selected, event.target.value))} />
+    <textarea className="dt-textarea dt-mono dt-editor" spellCheck={false} aria-label={t('promptBody')} value={text} readOnly={readOnly}
+      onChange={event => { if (!readOnly) onEdit(withSection(config, selected, event.target.value)) }} />
   </div>
 }
 /**
  * A built-in part: its text, the team's override or the built-in one, with a reset; a template says which placeholders it
  * keeps; an override whose built-in text changed since shows the change and offers to keep the team's text or take the new one.
  */
-function BuiltInEditor({ config, view, part, onEdit }: {
-  config: PromptConfig; view: PromptsView; part: BuiltInPart; onEdit: (next: PromptConfig, note?: PromptNote) => void
+function BuiltInEditor({ config, view, part, readOnly, onEdit }: {
+  config: PromptConfig; view: PromptsView; part: BuiltInPart; readOnly: boolean; onEdit: (next: PromptConfig, note?: PromptNote) => void
 }) {
   const { t } = usePanel()
   const name = `part/${part.key}`
@@ -154,8 +156,8 @@ function BuiltInEditor({ config, view, part, onEdit }: {
     : `promptReadBy.${part.roles[0]!}` as const
   return <div className="dt-prompt-main">
     <div className="dt-subhead"><h3 className="dt-section-title">{sectionLabel(t, view, name)}</h3>
-      <span className="dt-actions"><Button variant="outline" size="sm" icon={<Icon name="refresh" />} disabled={!config.overrides?.[part.key]}
-        onClick={reset}>{t('promptResetSection')}</Button></span></div>
+      {!readOnly && <span className="dt-actions"><Button variant="outline" size="sm" icon={<Icon name="refresh" />} disabled={!config.overrides?.[part.key]}
+        onClick={reset}>{t('promptResetSection')}</Button></span>}</div>
     <Hint>{t(readBy)}</Hint>
     {part.placeholders && <Hint>{t('promptTemplateHint', { placeholders: part.placeholders.join(t('listSeparator')) })}</Hint>}
     {updated(config, part) && <section className="dt-default-updated" aria-label={t('promptDefaultUpdated')}>
@@ -163,22 +165,22 @@ function BuiltInEditor({ config, view, part, onEdit }: {
       <Hint>{t('promptDefaultUpdatedHint')}</Hint>
       {previous !== undefined ? <><Hint>{t('promptDefaultUpdatedKnown')}</Hint><Diff lines={lineDiff(previous, part.text)} /></>
         : <><Hint>{t('promptDefaultUpdatedUnknown')}</Hint><Diff lines={lineDiff(partText(config, part), part.text)} /></>}
-      <span className="dt-actions">
+      {!readOnly && <span className="dt-actions">
         <Button variant="outline" size="sm" onClick={() => onEdit(withOverride(config, part, partText(config, part), true))}>
           {t('promptKeepMine')}</Button>
         <Button variant="outline" size="sm" onClick={reset}>{t('promptTakeDefault')}</Button>
-      </span>
+      </span>}
     </section>}
-    <textarea className="dt-textarea dt-mono dt-editor" spellCheck={false} aria-label={t('promptBody')} value={partText(config, part)}
-      onChange={event => onEdit(withOverride(config, part, event.target.value))} />
+    <textarea className="dt-textarea dt-mono dt-editor" spellCheck={false} aria-label={t('promptBody')} value={partText(config, part)} readOnly={readOnly}
+      onChange={event => { if (!readOnly) onEdit(withOverride(config, part, event.target.value)) }} />
   </div>
 }
 
 type Preview = ApiResponse<'POST prompts/preview'>
 type Target = 'orchestrator' | 'worker' | `skill/${string}`
 const KIND_LABEL = { team: 'promptPartTeam', fixed: 'promptPartFixed', generated: 'promptPartGenerated' } as const
-function FullPrompt({ config, view, dirty, revision, onEdit }: {
-  config: PromptConfig; view: PromptsView; dirty: boolean; revision: number; onEdit: (name: string) => void
+function FullPrompt({ config, view, dirty, revision, readOnly, onEdit }: {
+  config: PromptConfig; view: PromptsView; dirty: boolean; revision: number; readOnly: boolean; onEdit: (name: string) => void
 }) {
   const { t, call, notify } = usePanel()
   const [target, setTarget] = useState<Target>('orchestrator')
@@ -235,7 +237,7 @@ function FullPrompt({ config, view, dirty, revision, onEdit }: {
       return <section key={part.name} className="dt-preview-part" data-editable={kind === 'team' || entry !== undefined || undefined}>
         <div className="dt-preview-head"><b>{sectionLabel(t, view, entry ? `part/${entry.key}` : part.name)}</b><span>{t(KIND_LABEL[kind])}</span>
           {edited && <span className="dt-changed-tag">{t('promptChanged')}</span>}
-          {(kind === 'team' || entry) && <button type="button" className="dt-textlink"
+          {!readOnly && (kind === 'team' || entry) && <button type="button" className="dt-textlink"
             onClick={() => onEdit(entry ? `part/${entry.key}` : part.name)}>{t('promptEditSource')}</button>}
         </div>
         {/* When comparing against saved, show only changes from this draft and fold the parts it leaves as they were. */}
@@ -252,44 +254,4 @@ function Diff({ lines }: { lines: DiffLine[] }) {
     ? <><span className="dt-diff-fold">{t('promptSameLines', { count: line.count })}</span>{'\n'}</>
     : line.kind === 'ins' ? <ins>{`${line.text}\n`}</ins> : line.kind === 'del' ? <del>{`${line.text}\n`}</del>
     : `${line.text}\n`}</Fragment>)}</pre>
-}
-
-function PromptHistory({ view, from, onLoad }: {
-  view: PromptsView; from: Origin | undefined; onLoad: (config: PromptConfig, from: Origin) => void
-}) {
-  const { t, call } = usePanel()
-  const [older, setOlder] = useState<Pick<PromptsView, 'revisions' | 'next_offset'>>()
-  const next = older ? older.next_offset : view.next_offset
-  const more = useAction(async (offset: number) => {
-    const page = await call('GET prompts', { query: { offset } })
-    setOlder({ revisions: [...older?.revisions ?? [], ...page.revisions], next_offset: page.next_offset })
-  })
-  const load = useAction(async (revision: number) => {
-    onLoad((await call('GET prompts', { query: { revision } })).current.config, { revision })
-  })
-  return <div className="dt-form">
-    <Hint>{t('promptHistoryHint')}</Hint>
-    <ul className="dt-list">{[...view.revisions, ...older?.revisions ?? []].map(version => <li key={version.revision} className="dt-row">
-      <div className="dt-row-main">
-        <div className="dt-row-title">{t('promptHistoryItem', { revision: version.revision, time: version.savedAt
-          ? when(version.savedAt, t('lang')) : t('promptHistoryInitial'), source: valueLabel(t, 'historySource', version.source) })}</div>
-        <div className="dt-row-meta">{version.changed.length ? t('promptHistoryChanged', { parts: version.changed.map(name =>
-          sectionLabel(t, view, name)).join(t('listSeparator')) }) : t('promptHistoryNone')}</div>
-      </div>
-      <div className="dt-row-actions"><Button variant="outline" size="sm" icon={<Icon name="history" />}
-        disabled={load.busy || (typeof from === 'object' && 'revision' in from && from.revision === version.revision)}
-        onClick={() => { void load.run(version.revision) }}>{t('promptRestore')}</Button></div>
-    </li>)}</ul>
-    <div className="dt-actions">
-      {next !== null && <Button variant="outline" size="sm" icon={<Icon name="chevron-down" />} disabled={more.busy}
-        onClick={() => { void more.run(next) }}>{t('promptOlder')}</Button>}
-      <Button variant="outline" size="sm" icon={<Icon name="refresh" />}
-        onClick={() => onLoad(view.defaults, 'defaults')}>{t('promptDefaults')}</Button>
-    </div>
-    <div className="dt-field"><span>{t('promptSessions')}</span>
-      {view.sessions.length ? <ul className="dt-changes dt-mono">{view.sessions.map(item => <li
-        key={item.sessionId}>{t('promptSessionItem', { session: item.sessionId, revision: item.revision })}</li>)}</ul>
-        : <Hint>{t('promptNoSessions')}</Hint>}
-    </div>
-  </div>
 }

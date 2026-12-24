@@ -83,7 +83,7 @@ it('drops a delivery whose ticket a person stopped while it waited for the worke
 
 it('runs prepare commands in the background, side by side, while accepts, intake and passes go on', async () => {
   const settings = h.runtime.store.settings()
-  h.runtime.store.saveSettings({ ...settings, executor: { ...settings.executor, prepare: 'git -C /srv/widgets worktree add "$DSH_SUPERAGENT_DIR"' } })
+  h.runtime.store.saveBlock('executor', { ...settings, executor: { ...settings.executor, prepare: 'git -C /srv/widgets worktree add "$DSH_SUPERAGENT_DIR"' } })
   const prepare = deferred()
   h.hooks.prepare = prepare.promise
   const prepares = () => h.subprocess.spawn.mock.calls.filter(([spec]) => spec.argv[0] === 'sh').length
@@ -107,7 +107,7 @@ it('runs prepare commands in the background, side by side, while accepts, intake
 
 it('keeps a launch that a pause cut short queued, and finishes it once processing resumes', async () => {
   const settings = h.runtime.store.settings()
-  h.runtime.store.saveSettings({ ...settings, executor: { ...settings.executor, prepare: 'make worktree' } })
+  h.runtime.store.saveBlock('executor', { ...settings, executor: { ...settings.executor, prepare: 'make worktree' } })
   const prepare = deferred()
   h.hooks.prepare = prepare.promise
   const trigger = feishu('1', '@bot 修一')
@@ -127,7 +127,7 @@ it('keeps a launch that a pause cut short queued, and finishes it once processin
 const botMessage = () => feishu('2', 'CI 失败', { mentions: [], root_id: 'om_1', sender_id: 'cli_ci', sender_type: 'bot' })
 it('wakes an idle worker for a bot\'s Input only when a worker slot is free, and creates a worker Session someone deleted again', async () => {
   const settings = h.runtime.store.settings()
-  h.runtime.store.saveSettings({ ...settings, executor: { ...settings.executor, maxWorkers: 1 } })
+  h.runtime.store.saveBlock('executor', { ...settings, executor: { ...settings.executor, maxWorkers: 1 } })
   const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
   h.agents.get(one.sessionId)!.status = 'idle'
   const two = await h.acceptedTicket(feishu('5', '@bot 修二'))
@@ -145,7 +145,7 @@ it('wakes an idle worker for a bot\'s Input only when a worker slot is free, and
 
 it('wakes an idle worker for a person\'s message at once, in the slot kept beyond the limit', async () => {
   const settings = h.runtime.store.settings()
-  h.runtime.store.saveSettings({ ...settings, executor: { ...settings.executor, maxWorkers: 1 } })
+  h.runtime.store.saveBlock('executor', { ...settings, executor: { ...settings.executor, maxWorkers: 1 } })
   const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
   h.agents.get(one.sessionId)!.status = 'idle'
   const two = await h.acceptedTicket(feishu('5', '@bot 修二'))
@@ -157,7 +157,7 @@ it('wakes an idle worker for a person\'s message at once, in the slot kept beyon
 
 it('counts a launch under way against maxWorkers, so a bot\'s Input for an idle worker waits for the slot', async () => {
   const settings = h.runtime.store.settings()
-  h.runtime.store.saveSettings({ ...settings, executor: { ...settings.executor, maxWorkers: 1, prepare: 'make worktree' } })
+  h.runtime.store.saveBlock('executor', { ...settings, executor: { ...settings.executor, maxWorkers: 1, prepare: 'make worktree' } })
   const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
   h.agents.get(one.sessionId)!.status = 'idle'
   // Ticket two's launch holds the only slot while its prepare command runs, before its worker's Session does.
@@ -263,7 +263,7 @@ describe('a worker whose work runs in the background', () => {
   const minutes = (n: number) => vi.advanceTimersByTimeAsync(n * 60_000)
   it('stays busy while its shell job runs, holding its slot, and reports waiting once the job ended and its turn ends', async () => {
     const settings = h.runtime.store.settings()
-    h.runtime.store.saveSettings({ ...settings, executor: { ...settings.executor, maxWorkers: 1 } })
+    h.runtime.store.saveBlock('executor', { ...settings, executor: { ...settings.executor, maxWorkers: 1 } })
     const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
     const ticket = () => h.runtime.store.tickets.get(one.ticket.id)!
     const job = h.jobs.run(one.sessionId)
@@ -410,6 +410,15 @@ describe('a worker whose work runs in the background', () => {
     await h.runTool(one.sessionId, 'orchestrator_report', { state: 'progress', summary: 'On it again' })
     const page = await h.api('GET', `tickets/${one.ticket.id}`)
     expect((page.body as { assignments: Record<string, unknown>[] }).assignments[0]).not.toHaveProperty('turnEndedAt')
+  })
+  it('tells on a Ticket\'s page whether the Policy is still the one it was accepted under', async () => {
+    const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
+    const current = async () => ((await h.api('GET', `tickets/${one.ticket.id}`)).body as { policyCurrent: boolean }).policyCurrent
+    expect(await current()).toBe(true)
+    const { settings, store } = h.runtime, { policy } = store.settings()
+    const copy = { id: 'copy-2', name: 'Copy', enabled: true, instruction: 'Fix typos.' }
+    await settings.save('policy', { ...policy, rules: [...policy.rules, copy] }, store.blockRevision('policy'), 'panel')
+    expect(await current()).toBe(false)
   })
   it('keeps a ticket open at a merge while its worker does in the background a message it acknowledged', async () => {
     const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
@@ -604,7 +613,7 @@ describe('a worker whose work runs in the background', () => {
   })
   it('stops a ticket whose worker Session was never created without a health error, and goes on past a failing kill', async () => {
     const settings = h.runtime.store.settings()
-    h.runtime.store.saveSettings({ ...settings, executor: { ...settings.executor, maxWorkers: 1 } })
+    h.runtime.store.saveBlock('executor', { ...settings, executor: { ...settings.executor, maxWorkers: 1 } })
     await h.acceptedTicket(feishu('1', '@bot 修一'))
     const queued = await h.acceptedTicket(feishu('5', '@bot 修二'))
     expect(h.agents.has(queued.sessionId)).toBe(false)
@@ -776,7 +785,7 @@ it('reports nothing for a worker whose turn ends while it waits out the backoff 
 })
 it('wakes an idle worker for a status request in the slot kept for a person, while every other slot is taken', async () => {
   const settings = h.runtime.store.settings()
-  h.runtime.store.saveSettings({ ...settings, executor: { ...settings.executor, maxWorkers: 1 } })
+  h.runtime.store.saveBlock('executor', { ...settings, executor: { ...settings.executor, maxWorkers: 1 } })
   const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
   // Its worker ended its turn without a report, so it waits.
   h.agents.get(one.sessionId)!.status = 'idle'
@@ -834,7 +843,7 @@ it('resumes an ended ticket a person wrote to during a pause once it lifts, unde
   // A Mandate the Policy no longer holds when the pause lifts does not resume: its sender left the list meanwhile.
   await followUp('4', 'om_3')
   const settings = h.runtime.store.settings()
-  h.runtime.store.saveSettings({ ...settings, policy: { ...settings.policy, sources: { ...settings.policy.sources, feishu: { ...settings.policy.sources.feishu!, allowed: [] } } } })
+  h.runtime.store.saveBlock('policy', { ...settings, policy: { ...settings.policy, sources: { ...settings.policy.sources, feishu: { ...settings.policy.sources.feishu!, allowed: [] } } } })
   await h.runtime.settings.pause(false, 'panel'); await pass()
   expect(h.runtime.store.tickets.get(second)).toMatchObject({ ended: expect.anything(), undelivered: [] })
 })

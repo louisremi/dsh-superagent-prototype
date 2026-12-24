@@ -14,9 +14,9 @@ export type Route = { page: 'overview' | 'source'; id?: undefined; query?: undef
   | { page: 'eval'; id?: undefined; query?: { filter?: DecisionFilter; window?: '24h' } }
   | { page: 'execution'; id?: undefined; query?: { filter?: TicketFilter } }
   | { page: 'execution'; id: string; query?: undefined }
-  | { page: 'settings'; id?: undefined; query: { group: SettingsGroup; source?: string; version?: string } }
+  | { page: 'settings'; id?: undefined; query: { group: SettingsGroup; source?: string } }
 export const HOME: Route = { page: 'overview' }
-export const settingsRoute = (group: SettingsGroup, query: { source?: string; version?: string } = {}): Route =>
+export const settingsRoute = (group: SettingsGroup, query: { source?: string } = {}): Route =>
   ({ page: 'settings', query: { group, ...query } })
 export const setupPage = (place: SetupPlace): Route =>
   place === 'deployment' ? settingsRoute('deployment') : settingsRoute('source', { source: place })
@@ -41,7 +41,7 @@ export function parseRoute(value: unknown): Route | undefined {
       window: query?.window === '24h' ? '24h' as const : undefined }) }
     case 'execution': return record ? { page, id: record } : { page, query: compact({ filter: pick(TICKET_FILTERS, query?.filter) }) }
     case 'settings': return { page, query: { group: pick(SETTINGS_GROUPS, query?.group) ?? 'source',
-      ...compact({ source: text('source'), version: text('version') }) } }
+      ...compact({ source: text('source') }) } }
     default: return undefined
   }
 }

@@ -1,11 +1,11 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { ConfigStore, writeConfigDir } from '../src/app/config-store.ts'
 import { Store } from '../src/app/store.ts'
 import { Prompts, builtInBase, composePrompt, defaultPrompts, policySection, promptParts, type PromptConfig } from '../src/app/prompts.ts'
 import { USER_ERRORS, UserError } from '../src/core/index.ts'
-import { KV } from '../src/kv.ts'
 import { SettingsSchema, policyVersion } from '../src/policy.ts'
 import { guides, handoffPolicy, mainAdmissionPolicy, masterPrompt, sharedPrompt, workerPrompt } from '../src/app/context.ts'
 import { promptFile } from '../src/app/skill-files.ts'
@@ -21,9 +21,12 @@ function withStore(body: (store: Store, dir: string) => void): void {
   try { body(store, dir) } finally { store.close(); rmSync(dir, { recursive: true, force: true }) }
 }
 
-it('saves team sections and skills as versions that survive a restart, with history and rollback', () => {
+it('saves team sections and skills to the config folder so they survive a restart, enforcing revision and panel-only guards', () => {
   const dir = mkdtempSync(join(tmpdir(), 'prompt-config-'))
-  let store = new Store(join(dir, 'db'))
+  const configDir = join(dir, 'config')
+  const { paused: _paused, ...baseSettings } = SettingsSchema.parse({ sources: { github: { enabled: true, config: {} } } })
+  writeConfigDir(configDir, baseSettings, defaultPrompts())
+  let store = new Store(join(dir, 'db'), () => {}, new ConfigStore(configDir))
   try {
     let prompts = promptsOf(store)
     expect(prompts.current().config).toEqual(defaultPrompts())
@@ -33,13 +36,13 @@ it('saves team sections and skills as versions that survive a restart, with hist
     // An empty team section leaves the prompt; the fixed sections stay.
     expect(promptParts(config, 'worker').map(part => part.name)).not.toContain('delivery')
     expect(store.get('settings-revision')).toBeUndefined()
-    store.close(); store = new Store(join(dir, 'db')); prompts = promptsOf(store)
+    // Reopening from disk loads the saved Markdown files under the revision they were saved as.
+    store.close(); store = new Store(join(dir, 'db'), () => {}, new ConfigStore(configDir)); prompts = promptsOf(store)
     expect(prompts.current()).toMatchObject({ revision: 1, config })
-    prompts.save(prompts.version(0).config, 1, 'panel')
+    // A page from before the restart still holds revision 0, which must not save over what came after it.
+    expect(() => prompts.save(defaultPrompts(), 0, 'panel')).toThrow('version changed')
+    prompts.save(defaultPrompts(), 1, 'panel')
     expect(prompts.current()).toMatchObject({ revision: 2, previousRevision: 1, config: defaultPrompts() })
-    expect(prompts.history(0, 1)).toMatchObject({ revisions: [{ revision: 2 }], next_offset: 1 })
-    expect(prompts.history(2, 1).next_offset).toBeNull()
-    expect(prompts.history(1, 1).revisions[0]).toMatchObject({ revision: 1, changed: ['scope', 'delivery', 'skill/release'] })
     expect(() => prompts.save(config, 1, 'panel')).toThrow('version changed')
     expect(() => prompts.save(config, 2, 'tool')).toThrow(new UserError('panelOnlyPrompts'))
     expect(() => prompts.save(config, 2, 'sync')).toThrow(new UserError('panelOnlyPrompts'))
@@ -177,19 +180,18 @@ describe('overrides of built-in parts', () => {
       expect(() => promptsOf(store, 5000).validate(config({ 'runtime/shared': { text: 'x'.repeat(5000) } }))).toThrow(UserError)
     })
   })
-  it('records the built-in text an override was edited from, and lists the overrides whose built-in text changed since', () => {
+  it('records the built-in text hash an override was edited from, and lists the overrides whose built-in text changed since', () => {
     withStore(store => {
       const prompts = promptsOf(store)
       // An override edited from today's built-in text has nothing to show.
       const saved = prompts.save(config({ 'runtime/dispatch': { text: '## dispatch\nRoute well.' } }), 0, 'panel')
       expect(saved.config.overrides!['runtime/dispatch']!.base).toBe(builtInBase(`## dispatch\n${guides.dispatch}`))
       expect(prompts.defaultChanged(saved.config)).toEqual([])
-      // One edited from a built-in text an earlier version shipped, which this installation kept when it was saved.
+      // One edited from an earlier built-in text hash is flagged as changed.
       const earlier = '## replies\nAn earlier built-in text.'
-      store.set(KV.prompts.builtIn(builtInBase(earlier)), earlier)
       const upgraded = prompts.save(config({ ...saved.config.overrides, 'runtime/replies': { text: 'Our replies.', base: builtInBase(earlier) },
         'runtime/work': { text: 'Our work.', base: 'unknown' } }), saved.revision, 'panel')
-      expect(prompts.defaultChanged(upgraded.config)).toEqual([{ part: 'runtime/replies', base: builtInBase(earlier), previous: earlier },
+      expect(prompts.defaultChanged(upgraded.config)).toEqual([{ part: 'runtime/replies', base: builtInBase(earlier) },
         { part: 'runtime/work', base: 'unknown' }])
       // Kept as it was: an upgrade never replaces the team's text.
       expect(prompts.compose(prompts.current().config, 'worker')).toContain('Our replies.')
@@ -203,27 +205,58 @@ describe('overrides of built-in parts', () => {
       expect(prompts.compose(saved.config, 'orchestrator')).toBe(prompts.compose({ ...defaultPrompts(), communication: 'Ours.', overrides: {} }, 'orchestrator'))
     })
   })
-  it('drops an override of a part a later version no longer has, which the saved version holds, and lists it as removed', () => {
-    withStore(store => {
-      const prompts = promptsOf(store)
-      const config = { ...defaultPrompts(), overrides: { 'runtime/retired': { text: 'Old.', base: 'b' } } }
-      // Only a part the saved version holds goes quietly; one a client makes up is refused.
-      expect(() => prompts.validate(config)).toThrow(new UserError('unknownPromptPart', { part: 'runtime/retired' }))
-      store.set(KV.prompts.version(1), { revision: 1, previousRevision: 0, savedAt: '', source: 'panel', config }); store.set(KV.prompts.revision, 1)
-      expect(prompts.defaultChanged(config)).toEqual([{ part: 'runtime/retired', base: 'b', removed: true }])
-      expect(prompts.validate(config)).toEqual(defaultPrompts())
-      expect(USER_ERRORS.unknownPromptPart[0]).toBe('refused')
-    })
+  it('composes a loaded override that lacks a placeholder, and refuses to save it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prompt-incomplete-')), configDir = join(dir, 'config')
+    const { paused: _paused, ...baseSettings } = SettingsSchema.parse({ sources: { github: { enabled: true, config: {} } } })
+    try {
+      writeConfigDir(configDir, baseSettings, { ...defaultPrompts(), overrides: { 'runtime/policy': { text: 'Our rules:\n{rules}', base: 'b' } } })
+      const store = new Store(join(dir, 'db'), () => {}, new ConfigStore(configDir))
+      try {
+        const prompts = promptsOf(store), { config } = prompts.current()
+        expect(prompts.compose(config, 'orchestrator')).toContain('Our rules:\n')
+        expect(() => prompts.save({ ...config, communication: 'Ours.' }, 0, 'panel'))
+          .toThrow(new UserError('promptPlaceholders', { part: 'runtime/policy', placeholders: '{version}, {mode}' }))
+      } finally { store.close() }
+    } finally { rmSync(dir, { recursive: true, force: true }) }
   })
-  it('keeps the base of the saved override of a part when a save omits it, and shows a re-based override as a change', () => {
+  it('keeps the file of an override that names no built-in part over saves, unused, until a save leaves it out', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prompt-unknown-'))
+    const configDir = join(dir, 'config'), overrides = join(configDir, 'prompts', 'overrides')
+    const { paused: _paused, ...baseSettings } = SettingsSchema.parse({ sources: { github: { enabled: true, config: {} } } })
+    const retired = { ...defaultPrompts(), overrides: { 'runtime/retired': { text: 'Old.', base: 'b' } } }
+    try {
+      // Only what the config folder holds is kept; a part a client makes up is refused.
+      withStore(store => {
+        expect(() => promptsOf(store).validate(retired)).toThrow(new UserError('unknownPromptPart', { part: 'runtime/retired' }))
+      })
+      writeConfigDir(configDir, baseSettings, retired)
+      writeFileSync(join(overrides, 'runtime', 'wroker.md'), 'Misspelled.')
+      writeFileSync(join(overrides, 'About these files.md'), '# Notes\r\n')
+      const store = new Store(join(dir, 'db'), () => {}, new ConfigStore(configDir))
+      try {
+        const prompts = promptsOf(store), { config } = prompts.current()
+        const unknown = ['About these files', 'runtime/retired', 'runtime/wroker']
+        expect(prompts.defaultChanged(config).filter(item => item.removed).map(item => item.part).sort()).toEqual(unknown)
+        expect(store.config!.unusedOverrides()).toEqual(unknown)
+        const saved = prompts.save({ ...config, communication: 'Ours.' }, 0, 'panel')
+        expect(Object.keys(prompts.current().config.overrides!).sort()).toEqual(unknown)
+        expect(readFileSync(join(overrides, 'runtime', 'wroker.md'), 'utf8')).toBe('Misspelled.')
+        expect(readFileSync(join(overrides, 'About these files.md'), 'utf8')).toBe('# Notes\r\n')
+        expect(prompts.compose(prompts.current().config, 'worker')).toBe(prompts.compose({ ...defaultPrompts(), communication: 'Ours.' }, 'worker'))
+        prompts.save(defaultPrompts(), saved.revision, 'panel')
+        expect(existsSync(overrides)).toBe(false)
+      } finally { store.close() }
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+  it('keeps the base of the saved override of a part when a save omits it, and allows re-basing to the current built-in hash', () => {
     withStore(store => {
       const prompts = promptsOf(store)
       const first = prompts.save(config({ 'runtime/shared': { text: 'Ours.', base: 'earlier' } }), 0, 'panel')
       const second = prompts.save(config({ 'runtime/shared': { text: 'Ours, edited.' } }), first.revision, 'panel')
       expect(second.config.overrides!['runtime/shared']).toEqual({ text: 'Ours, edited.', base: 'earlier' })
-      // Keeping the team's text after an upgrade changes only the base, which the history names.
       const rebased = prompts.save(config({ 'runtime/shared': { text: 'Ours, edited.', base: builtInBase(sharedPrompt) } }), second.revision, 'panel')
-      expect(prompts.history().revisions.find(version => version.revision === rebased.revision)!.changed).toEqual(['runtime/shared'])
+      expect(rebased.config.overrides!['runtime/shared']!.base).toBe(builtInBase(sharedPrompt))
+      expect(prompts.defaultChanged(rebased.config)).toEqual([])
     })
   })
   it('refuses a part an object\'s prototype names, and empty text, and fills no placeholder a prototype names', () => {

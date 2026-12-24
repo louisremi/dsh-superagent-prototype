@@ -7,7 +7,7 @@ import { DisclosureRow, Icon, InfoTip, Input, Pill } from './controls.tsx'
 import { SaveBar } from './draft.tsx'
 import { usePanel } from './provider.tsx'
 import { TicketLine } from './rows.tsx'
-import { ConfigHistory, Field, Fields, ModelField, numberOf, useBlockDraft, useSettings } from './settings-kit.tsx'
+import { Field, Fields, ModelField, ReadOnlyBanner, numberOf, useBlockDraft, useSettings } from './settings-kit.tsx'
 import { localized } from './text.ts'
 import { ConfirmButton, Hint, LabelValue, LoadMore, LoadState, Section, StatusHead } from './widgets.tsx'
 
@@ -51,8 +51,8 @@ export function ExecutionStatus({ filter: current, state, reload }: {
 }
 
 const firstSentence = (text: string): string => /^[^。；;.]*(?:[。；;]|\.(?=\s|$))?/.exec(text)?.[0] ?? text
-function EnvironmentVariables({ groups, sources,
-  onPick }: { groups: SettingsView['environment']['variables']; sources: SourceView[]; onPick: (key: string) => void }) {
+function EnvironmentVariables({ groups, sources, readOnly,
+  onPick }: { groups: SettingsView['environment']['variables']; sources: SourceView[]; readOnly?: boolean; onPick: (key: string) => void }) {
   const { t } = usePanel()
   const [open, setOpen] = useState(false)
   const owner = (id: string) => id === 'executor' ? t('term.executor') : localized(t, sources.find(source => source.id === id)?.title ?? id)
@@ -60,11 +60,11 @@ function EnvironmentVariables({ groups, sources,
   return <DisclosureRow icon={<Icon name="hash" />} title={<>{t('environmentVariables')} <span className="dt-count">{count}</span></>}
     open={open} onToggle={() => setOpen(!open)}>
     <div className="dt-disclosure-body">
-      <Hint>{t('environmentPick')}</Hint>
+      {!readOnly && <Hint>{t('environmentPick')}</Hint>}
       <table className="dt-table">
         <thead><tr><th>{t('environmentKey')}</th><th>{t('environmentDescription')}</th><th>{t('environmentOwner')}</th></tr></thead>
         <tbody>{groups.flatMap(group => group.variables.map(variable => <tr key={variable.key}>
-          <td><button type="button" className="dt-textlink dt-mono" onClick={() => onPick(variable.key)}>{variable.key}</button></td>
+          <td>{readOnly ? <span className="dt-mono">{variable.key}</span> : <button type="button" className="dt-textlink dt-mono" onClick={() => onPick(variable.key)}>{variable.key}</button>}</td>
           <td title={localized(t, variable.description)}>{firstSentence(localized(t, variable.description))}</td>
           <td>{owner(group.owner)}{!group.enabled && <span className="dt-hint"> · {t('sourceOff')}</span>}</td>
         </tr>))}</tbody>
@@ -74,7 +74,8 @@ function EnvironmentVariables({ groups, sources,
 }
 export function ExecutionSettings() {
   const { t } = usePanel()
-  const { blocks, environment, sources } = useSettings().settings
+  const { config, blocks, environment, sources } = useSettings().settings
+  const readOnly = config.readOnly
   // Keep raw user text (such as separators between blocked commands) in the draft and parse only on save.
   const executor = blocks.executor.value
   const saved = { ...executor, maxWorkers: String(executor.maxWorkers), blockedCommands: executor.blockedCommands.join(' ') }
@@ -90,8 +91,9 @@ export function ExecutionSettings() {
     requestAnimationFrame(() => { field?.focus(); const caret = at + key.length + 3; field?.setSelectionRange(caret, caret) })
   }
   return <div className="dt-form">
+    <ReadOnlyBanner config={config} />
     <form className="dt-form" onSubmit={event => { void draft.submit(event) }}>
-      <Fields disabled={draft.busy}>
+      <Fields disabled={draft.busy || readOnly}>
         <div className="dt-form dt-block">
           <h2 className="dt-block-title">{t('term.executor')}<InfoTip text={t('executorIntro')} /></h2>
           <Section title={t('executorModel')} hint={t('executorModelHint')}><ModelField id="dt-worker-model" value={value.model}
@@ -101,7 +103,9 @@ export function ExecutionSettings() {
               onChange={event => edit({ maxWorkers: event.target.value })} />
           </Field>
         </div>
-        <div className="dt-form dt-block">
+      </Fields>
+      <div className="dt-form dt-block">
+        <Fields disabled={draft.busy || readOnly}>
           <h2 className="dt-block-title">{t('term.environment')}<InfoTip text={t('environmentIntro')} /></h2>
           <Field label={t('executionDirectory')} hint={t('executionDirectoryHint')} note={value.directory ? undefined
             : t('executionDirectoryDefault', { root: environment.root })}>
@@ -113,15 +117,16 @@ export function ExecutionSettings() {
               placeholder={t('prepareCommandEmpty')} value={value.prepare}
               onChange={event => edit({ prepare: event.target.value })} />
           </Field>
-          <EnvironmentVariables groups={environment.variables} sources={sources} onPick={insert} />
+        </Fields>
+        <EnvironmentVariables groups={environment.variables} sources={sources} readOnly={readOnly} onPick={insert} />
+        <Fields disabled={draft.busy || readOnly}>
           <Field label={t('blockedCommands')} hint={t('blockedCommandsHint')}>
             <Input className="dt-mono" value={value.blockedCommands} placeholder={t('blockedCommandsNone')} spellCheck={false}
               onChange={event => edit({ blockedCommands: event.target.value })} />
           </Field>
-        </div>
-      </Fields>
-      <SaveBar {...draft} onDiscard={draft.discard} />
+        </Fields>
+      </div>
+      {!readOnly && <SaveBar {...draft} onDiscard={draft.discard} />}
     </form>
-    <ConfigHistory blocks={['executor', 'pause']} />
   </div>
 }

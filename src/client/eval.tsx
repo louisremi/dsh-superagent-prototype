@@ -8,7 +8,7 @@ import { Button, DisclosureRow, Icon, InfoTip, Input, Pill, SegmentedControl, Sw
 import { SaveBar } from './draft.tsx'
 import { useAction, usePanel } from './provider.tsx'
 import { DecisionLine } from './rows.tsx'
-import { ConfigHistory, Field, Fields, ModelField, SourceField, numberOf, useBlockDraft, useSettings } from './settings-kit.tsx'
+import { Field, Fields, ModelField, ReadOnlyBanner, SourceField, numberOf, useBlockDraft, useSettings } from './settings-kit.tsx'
 import { localized, valueLabel, when } from './text.ts'
 import { Hint, LabelValue, LoadMore, LoadState, Section, StatusHead } from './widgets.tsx'
 
@@ -39,8 +39,8 @@ export function EvalStatus({ filter, window, paused }: { filter: DecisionFilter;
 }
 
 type Rule = Settings['policy']['rules'][number]
-function RuleRow({ rule, expanded, onToggle, onChange, onDuplicate, onRemove }: {
-  rule: Rule; expanded: boolean; onToggle: () => void; onChange: (rule: Rule) => void; onDuplicate: () => void; onRemove: () => void
+function RuleRow({ rule, expanded, disabled, onToggle, onChange, onDuplicate, onRemove }: {
+  rule: Rule; expanded: boolean; disabled: boolean; onToggle: () => void; onChange: (rule: Rule) => void; onDuplicate: () => void; onRemove: () => void
 }) {
   const { t } = usePanel()
   const name = rule.name.trim() || t('newRule')
@@ -48,28 +48,30 @@ function RuleRow({ rule, expanded, onToggle, onChange, onDuplicate, onRemove }: 
     <DisclosureRow icon={<span className="dt-rule-dot" data-enabled={rule.enabled
       || undefined} />} title={name} open={expanded} onToggle={onToggle}
       collapsedContent={<span className="dt-rule-preview">{rule.instruction}</span>}>
-      <div className="dt-rule-body">
-        <Field label={t('ruleName')}><Input value={rule.name} required maxLength={LIMITS.ruleName} onChange={event => onChange({ ...rule,
-          name: event.target.value })} /></Field>
-        <Field label={t('ruleInstruction')}>
-          <textarea className="dt-textarea" rows={4} required maxLength={LIMITS.ruleInstruction} value={rule.instruction}
-            placeholder={t('ruleInstructionPlaceholder')}
-            onChange={event => onChange({ ...rule, instruction: event.target.value })} />
-        </Field>
-        <div className="dt-actions">
-          <Button variant="ghost" size="sm" icon={<Icon name="copy" />} onClick={onDuplicate}>{t('duplicate')}</Button>
-          <Button variant="ghost" size="sm" icon={<Icon name="trash" />} onClick={onRemove}>{t('remove')}</Button>
+      <Fields disabled={disabled}>
+        <div className="dt-rule-body">
+          <Field label={t('ruleName')}><Input value={rule.name} required maxLength={LIMITS.ruleName} onChange={event => onChange({ ...rule,
+            name: event.target.value })} /></Field>
+          <Field label={t('ruleInstruction')}>
+            <textarea className="dt-textarea" rows={4} required maxLength={LIMITS.ruleInstruction} value={rule.instruction}
+              placeholder={t('ruleInstructionPlaceholder')}
+              onChange={event => onChange({ ...rule, instruction: event.target.value })} />
+          </Field>
+          {!disabled && <div className="dt-actions">
+            <Button variant="ghost" size="sm" icon={<Icon name="copy" />} onClick={onDuplicate}>{t('duplicate')}</Button>
+            <Button variant="ghost" size="sm" icon={<Icon name="trash" />} onClick={onRemove}>{t('remove')}</Button>
+          </div>}
         </div>
-      </div>
+      </Fields>
     </DisclosureRow>
-    <Switch className="dt-rule-switch" checked={rule.enabled} onChange={enabled => onChange({ ...rule, enabled })} label={t('ruleEnable',
+    <Switch className="dt-rule-switch" checked={rule.enabled} disabled={disabled} onChange={enabled => onChange({ ...rule, enabled })} label={t('ruleEnable',
       { name })} />
   </li>
 }
 
 type Part = Record<string, unknown>
-function SourcePart({ source, part, saved, dirty, onChange, reload }: {
-  source: SourceView; part: Part; saved: Part; dirty: boolean; onChange: (next: Part) => void; reload: () => Promise<void>
+function SourcePart({ source, part, saved, dirty, readOnly, onChange, reload }: {
+  source: SourceView; part: Part; saved: Part; dirty: boolean; readOnly: boolean; onChange: (next: Part) => void; reload: () => Promise<void>
 }) {
   const { t, call, notify } = usePanel()
   const policy = source.policy!
@@ -82,7 +84,7 @@ function SourcePart({ source, part, saved, dirty, onChange, reload }: {
       labels={source.labels}
       onChange={next => onChange({ ...part, [field.key]: next })} />)}
     {sync && <div className="dt-row-buttons">
-      <Button variant="outline" size="sm" icon={<Icon name="refresh" />} disabled={run.busy || !sync.ready} onClick={syncNow}>{localized(t,
+      <Button variant="outline" size="sm" icon={<Icon name="refresh" />} disabled={readOnly || run.busy || !sync.ready} onClick={syncNow}>{localized(t,
         sync.label)}</Button>
       {sync.health?.state === 'ready' && sync.health.at && <LabelValue label={t('syncDone')} value={when(sync.health.at, t('lang'))} />}
       {sync.health?.state === 'error' && <span className="dt-error dt-clamp">{sync.health.detail}</span>}
@@ -135,7 +137,8 @@ function AdmissionTable({ rows, labels, table, explicit, onChange }: {
 
 function PolicyBlock() {
   const { t } = usePanel()
-  const { settings: { blocks, sources, policyVersion }, reload } = useSettings()
+  const { settings: { config, blocks, sources, policyVersion }, reload } = useSettings()
+  const readOnly = config.readOnly
   const draft = useBlockDraft('policy', blocks.policy.value, blocks.policy.revision)
   const policy = draft.value
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
@@ -155,49 +158,51 @@ function PolicyBlock() {
   const add = () => insert({ id: crypto.randomUUID(), name: '', enabled: true, instruction: '' }, policy.rules.length)
   return <form className="dt-form dt-block" onSubmit={event => { void draft.submit(event) }}
     onInvalidCapture={event => reveal(event.target)}>
-    <Fields disabled={draft.busy}>
-      <h2 className="dt-block-title">{t('term.policy')}<InfoTip text={t('policyIntro')} /></h2>
-      <p className="dt-flow">
-        <LabelValue label={t('policyVersion')} value={<span className="dt-mono">{policyVersion.slice(0, 8)}</span>} /><InfoTip
-          text={t('policyVersionHint')} />
-      </p>
-      <Section title={t('rules')} hint={t('rulesHint')} action={<Button variant="ghost" size="sm" icon={<Icon name="plus" />}
-        onClick={add}>{t('addRule')}</Button>}>
-        {policy.rules.length ? <ul className="dt-rules">{policy.rules.map((rule, index) => <RuleRow key={rule.id} rule={rule}
-          expanded={expanded.has(rule.id)}
-          onToggle={() => toggle(rule.id)} onChange={next => edit({ rules: policy.rules.map((item, position) => position === index ? next
-            : item) })}
-          onDuplicate={() => insert({ ...rule, id: crypto.randomUUID(), name: `${rule.name}${t('copySuffix')}`.slice(0, LIMITS.ruleName) },
-            index + 1)}
-          onRemove={() => edit({ rules: policy.rules.filter((_, position) => position !== index) })} />)}</ul>
-            : <Hint>{t('rulesEmpty')}</Hint>}
-      </Section>
-      {current && <Section title={t('policyPerSource')} hint={t('policyPerSourceHint')}>
-        {parts.length > 1 && <div className="dt-subtabs" role="tablist" aria-label={t('policyPerSource')}>
-          {parts.map(source => <button key={source.id} type="button" role="tab" aria-selected={source === current} className="dt-subtab"
-            onClick={() => setTab(source.id)}>
-            {localized(t, source.title)}
-          </button>)}
-        </div>}
+    <h2 className="dt-block-title">{t('term.policy')}<InfoTip text={t('policyIntro')} /></h2>
+    <p className="dt-flow">
+      <LabelValue label={t('policyVersion')} value={<span className="dt-mono">{policyVersion.slice(0, 8)}</span>} /><InfoTip
+        text={t('policyVersionHint')} />
+    </p>
+    <Section title={t('rules')} hint={t('rulesHint')} action={!readOnly ? <Button variant="ghost" size="sm" icon={<Icon name="plus" />}
+      disabled={draft.busy} onClick={add}>{t('addRule')}</Button> : undefined}>
+      {policy.rules.length ? <ul className="dt-rules">{policy.rules.map((rule, index) => <RuleRow key={rule.id} rule={rule}
+        expanded={expanded.has(rule.id)} disabled={draft.busy || readOnly}
+        onToggle={() => toggle(rule.id)} onChange={next => edit({ rules: policy.rules.map((item, position) => position === index ? next
+          : item) })}
+        onDuplicate={() => insert({ ...rule, id: crypto.randomUUID(), name: `${rule.name}${t('copySuffix')}`.slice(0, LIMITS.ruleName) },
+          index + 1)}
+        onRemove={() => edit({ rules: policy.rules.filter((_, position) => position !== index) })} />)}</ul>
+          : <Hint>{t('rulesEmpty')}</Hint>}
+    </Section>
+    {current && <Section title={t('policyPerSource')} hint={t('policyPerSourceHint')}>
+      {parts.length > 1 && <div className="dt-subtabs" role="tablist" aria-label={t('policyPerSource')}>
+        {parts.map(source => <button key={source.id} type="button" role="tab" aria-selected={source === current} className="dt-subtab"
+          onClick={() => setTab(source.id)}>
+          {localized(t, source.title)}
+        </button>)}
+      </div>}
+      <Fields disabled={draft.busy || readOnly}>
         <SourcePart key={current.id} source={current} part={part(current.id)}
-          saved={(blocks.policy.value.sources[current.id] ?? {}) as Part} dirty={draft.dirty}
+          saved={(blocks.policy.value.sources[current.id] ?? {}) as Part} dirty={draft.dirty} readOnly={readOnly}
           reload={reload} onChange={next => edit({ sources: { ...policy.sources,
             [current.id]: next as typeof policy.sources[string] } })} />
-      </Section>}
-    </Fields>
-    <SaveBar {...draft} onDiscard={draft.discard} />
+      </Fields>
+    </Section>}
+    {!readOnly && <SaveBar {...draft} onDiscard={draft.discard} />}
   </form>
 }
 
 function EvalBlock() {
   const { t } = usePanel()
-  const block = useSettings().settings.blocks.eval
+  const { config, blocks } = useSettings().settings
+  const readOnly = config.readOnly
+  const block = blocks.eval
   const saved = { ...block.value, timeoutSeconds: String(block.value.timeoutSeconds) }
   const draft = useBlockDraft('eval', saved, block.revision, value => ({ ...value, timeoutSeconds: numberOf(value.timeoutSeconds) }))
   const value = draft.value
   const edit = (next: Partial<typeof value>) => draft.edit({ ...value, ...next })
   return <form className="dt-form dt-block" onSubmit={event => { void draft.submit(event) }}>
-    <Fields disabled={draft.busy}>
+    <Fields disabled={draft.busy || readOnly}>
       <h2 className="dt-block-title">{t('evalSettings')}<InfoTip text={t('evalIntro')} /></h2>
       <Section title={t('acceptMode')} hint={t(`modeOption.${value.mode}`)}>
         <SegmentedControl className="dt-segmented" label={t('acceptMode')} value={value.mode} onChange={mode => edit({ mode })}
@@ -212,14 +217,15 @@ function EvalBlock() {
         <ModelField id="dt-eval-model" value={value.model} onChange={model => edit({ model })} />
       </Section>
     </Fields>
-    <SaveBar {...draft} onDiscard={draft.discard} />
+    {!readOnly && <SaveBar {...draft} onDiscard={draft.discard} />}
   </form>
 }
 
-export function EvalSettings({ version }: { version?: string | undefined }) {
+export function EvalSettings() {
+  const { config } = useSettings().settings
   return <div className="dt-form">
+    <ReadOnlyBanner config={config} />
     <PolicyBlock />
     <EvalBlock />
-    <ConfigHistory blocks={['policy', 'eval']} versions {...version ? { focus: version } : {}} />
   </div>
 }

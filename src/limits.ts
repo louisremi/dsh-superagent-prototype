@@ -9,3 +9,5 @@ export const LIMITS = {
   admissionContextMaxPages: { min: 1, max: 100 },
   admissionContextTimeoutMs: { min: 1, max: 90_000 },
 } as const
+/** Largest saved prompt configuration in characters, unless `promptMaxChars` says otherwise. */
+export const DEFAULT_PROMPT_MAX_CHARS = 100_000

@@ -43,17 +43,13 @@ it('reads the lists, a ticket, a decision, the settings, the prompts and the mod
   expect(JSON.parse((await read('settings/policy') as { text: string }).text).value.sources.feishu.allowed).toEqual([{ id: 'ou_alice', name: 'Alice' }])
   await expect(read('settings/source:retired')).rejects.toThrow('Unknown settings block')
   const skills = { built_in: ['dsh-superagent-feishu', 'dsh-superagent-github'], team: [] }
-  expect(await read('prompts')).toMatchObject({ revision: 0, read: 'prompts/0', skills, items: [expect.objectContaining({ revision: 0 })], next_offset: null })
+  expect(await read('prompts')).toMatchObject({ revision: 0, read: 'prompts/current', skills })
   const models = [{ id: 'm1', name: 'One' }, { id: 'm2', name: 'Two' }]
   const catalog = { default: { provider: 'p', model: 'm1' }, groups: [{ id: 'p', name: 'Provider', models }], failures: [] }
   Object.assign(h.controller, { modelCatalog: vi.fn(async () => catalog) })
   expect(await read('models')).toMatchObject({ providers: [{ id: 'p', count: 2, read: 'models/p' }], roles: expect.any(Object) })
   expect(await read('models/p', { limit: 1 })).toEqual({ items: [models[0]], next_offset: 1 })
   await expect(read('ticket')).rejects.toThrow('Unknown context resource')
-  // A list page holds at most 50 items, the prompt history too.
-  const config = h.runtime.prompts.current().config
-  for (let revision = 0; revision < 51; revision++) h.runtime.prompts.save({ ...config, scope: `Scope ${revision}.` }, revision, 'panel')
-  expect(await read('prompts', { limit: 8000 })).toMatchObject({ items: expect.objectContaining({ length: 50 }), next_offset: 50 })
 })
 
 it('lists in prompts the built-in parts whose text changed since the team overrode them, and the built-in parts in prompts/defaults', async () => {
@@ -79,15 +75,9 @@ it('refuses prompt saves from the main Session tool while keeping override valid
   await expect(save({ 'runtime/dispatch': { text: '## dispatch\nOurs.' } })).rejects.toThrow(new UserError('panelOnlyPrompts'))
   // Preview still validates built-in part names without persisting anything.
   await expect(save({ constructor: { text: 'x' } }, true)).rejects.toThrow(new UserError('unknownPromptPart', { part: 'constructor' }))
-  // Panel saves persist overrides with their base and drop retired parts read back.
+  // Panel saves persist overrides with their base to the config folder.
   h.runtime.prompts.save({ ...defaultPrompts(), overrides: { 'runtime/dispatch': { text: '## dispatch\nOurs.' } } }, 0, 'panel')
   const dispatch = { text: '## dispatch\nOurs.', base: builtInBase(builtInParts()['runtime/dispatch'].text) }
-  expect(h.runtime.prompts.current().config.overrides).toEqual({ 'runtime/dispatch': dispatch })
-  const { revision } = h.runtime.prompts.current(), read = { ...defaultPrompts(), overrides: { 'runtime/dispatch': dispatch,
-    'runtime/retired': { text: 'Old.', base: 'b' } } }
-  h.runtime.store.set(KV.prompts.version(revision + 1), { revision: revision + 1, previousRevision: revision, savedAt: '', source: 'panel', config: read })
-  h.runtime.store.set(KV.prompts.revision, revision + 1)
-  h.runtime.prompts.save(read, revision + 1, 'panel')
   expect(h.runtime.prompts.current().config.overrides).toEqual({ 'runtime/dispatch': dispatch })
   // The tool describes the overrides once, in its schema.
   const tool = h.tools.get(h.runtime.masterId)!.get('orchestrator_prompts_save') as unknown as { description: string }

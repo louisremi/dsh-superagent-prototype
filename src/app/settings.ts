@@ -1,14 +1,15 @@
 /** Block-scoped settings validation, optimistic concurrency saves, processing pause control, and source policy synchronization. */
 import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
-import { UserError, type EngineForSettings } from '../core/index.ts'
+import { UserError, type EngineForSettings, type SourceScope } from '../core/index.ts'
 import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, SettingsSchema, policyEffects, policyVersion } from '../policy.ts'
 import type { Settings as SettingsValue, SettingsBlock, SettingsOrigin, SettingsSave } from '../policy.ts'
 import type { SourceHost } from '../sources/host.ts'
 import type { HealthBoard, HealthEntry } from '../infra/health.ts'
-import type { SourceRegistry } from '../sources/registry.ts'
+import { SourceRegistry } from '../sources/registry.ts'
+import { BUILTIN_SOURCES, canonicalSettings } from './config-store.ts'
 import { resolveRoleModel } from './role-models.ts'
-import { changedPaths, settingsNotice } from './notices.ts'
+import { changedPaths, promptsNotice, settingsNotice } from './notices.ts'
 import type { Sessions } from './sessions.ts'
 import { setupChanged, type Setup } from './setup.ts'
 import type { Store } from './store.ts'
@@ -64,9 +65,24 @@ const BLOCKS: Record<'policy' | 'eval' | 'executor' | 'source', Block> = {
   },
 }
 
+/**
+ * The scope of each Source under given settings before the Source plugins register: the built-in kinds decide theirs, and any
+ * other Source counts as listening while it is on, so a sender it no longer allows is still noticed.
+ */
+function startupScope(): (settings: SettingsValue) => SourceScope {
+  const builtIn = new SourceRegistry(() => SettingsSchema.parse({}))
+  for (const kind of Object.values(BUILTIN_SOURCES)) builtIn.register(kind)
+  return settings => ({ scope: input => {
+    const stored = settings.sources[input.source]
+    if (builtIn.kind(input.source) || !stored) return builtIn.scope(input, settings)
+    return stored.enabled ? { listened: true, observed: false } : { listened: false, reason: 'source_disabled' }
+  } })
+}
+
 /** Host dependencies used by `Settings`. */
 export interface SettingsHost {
-  readonly store: Pick<Store, 'settings' | 'saveSettings' | 'blockRevision' | 'atomic' | 'tickets' | 'get'>
+  readonly store: Pick<Store, 'settings' | 'saveBlock' | 'setPaused' | 'blockRevision' | 'atomic' | 'tickets' | 'get' | 'config'
+    | 'appliedSettings' | 'markApplied'>
   readonly sources: SourceRegistry
   /** Notified when a settings save changes the policy version. */
   readonly engine: EngineForSettings
@@ -115,7 +131,9 @@ export class Settings {
     if (!entry) this.syncs.set(id, entry = this.host.health.claim(`sync:${id}`))
     return entry
   }
-  /** Returns the current validated settings from `Store`. */
+  /** Returns whether configuration file writes are disabled (read-only mode). */
+  readOnly(): boolean { return this.host.store.config?.readOnly ?? false }
+  /** Returns the current validated settings from `ConfigStore` merged with operational `paused` state. */
   current(): SettingsValue { return this.host.store.settings() }
   /**
    * Returns an overview of all settings blocks with their current block revisions: full values for `pause`, `eval`, and
@@ -125,7 +143,7 @@ export class Settings {
     const { store, sources } = this.host
     const settings = store.settings(), revision = (block: SettingsSave) => store.blockRevision(block)
     const { rules, sources: parts } = settings.policy
-    return { revision: store.get(KV.settings.revision) ?? 0,
+    return { readOnly: this.readOnly(),
       pause: { revision: revision('pause'), value: { paused: settings.paused } },
       eval: { revision: revision('eval'), value: settings.eval },
       executor: { revision: revision('executor'), value: settings.executor },
@@ -155,9 +173,10 @@ export class Settings {
    * @param origin - Caller origin; restricts authorization policy, accept mode, execution-environment, and account-CLI changes to `'panel'` (except `'sync'` refreshing synced source allowed lists) as a guardrail against prompt-injected tool calls; `origin` has no default so no caller receives panel privileges implicitly.
    * @returns Save outcome with the block's current `revision`, whether `policy_changed`, whether `restarting`, and `context_delivery` status (`'injected'` or `'pending'`).
    * @throws SettingsConflict when `block`'s revision changed before or during validation checks.
-   * @throws UserError | z.ZodError when `block` is unknown, the source is not installed, `value` is invalid (such as an `executor` block carrying `paused`, which only `pause` sets), a non-panel `origin` changes panel-only fields, or a role-model or account check fails.
+   * @throws UserError | z.ZodError when `block` is unknown, the source is not installed, `value` is invalid (such as an `executor` block carrying `paused`, which only `pause` sets), a non-panel `origin` changes panel-only fields, or a role-model or account check fails, or when the save would restart into a config folder that does not load (`configUnloadable`).
    */
   async save(block: SettingsBlock, value: unknown, revision: number, origin: SettingsOrigin) {
+    if (this.readOnly()) throw new UserError('configReadOnly')
     const { store, sources, engine, sessions } = this.host
     const stale = () => revision !== store.blockRevision(block)
     if (stale()) throw new SettingsConflict('Settings changed. Reload before saving.')
@@ -177,38 +196,90 @@ export class Settings {
     }
     rules.guard?.(current, candidate, origin)
     if (setupChanged(current, candidate)) await this.host.setup.checkAccounts(block, candidate)
-    if (stale()) throw new SettingsConflict('Settings changed during the checks. Reload before saving.')
+    // Write the worker command shims first, so a command the saved settings block is one no worker still finds.
+    const blocked = candidate.executor.blockedCommands
+    const shims = blocked.join(' ') !== current.executor.blockedCommands.join(' ')
+    const refuseStale = () => { if (stale()) throw new SettingsConflict('Settings changed during the checks. Reload before saving.') }
+    const record = () => { refuseStale(); return this.record(block, version => rules.merge(version, parsed, id), origin) }
+    if (!shims) return record()
+    return this.withShims(async () => {
+      // Another save may have finished while this one waited for its turn; then its shims are the ones to keep.
+      refuseStale()
+      try {
+        await this.host.setup.blockCommands(blocked)
+        return await record()
+      } catch (error) {
+        // Back to the shims of the settings in force; the save's own error is the one to report.
+        await this.host.setup.blockCommands(store.settings().executor.blockedCommands).catch(() => {})
+        throw error
+      }
+    })
+  }
+  /** The last save that writes shims, settled once it is done. */
+  private shimWrites: Promise<unknown> = Promise.resolve()
+  /** Runs `save` once every earlier one is done, since two that overlap would leave shims that match neither's settings. */
+  private withShims<T>(save: () => Promise<T>): Promise<T> {
+    const result = this.shimWrites.then(save)
+    this.shimWrites = result.catch(() => {})
+    return result
+  }
+  /** Saves `block` as `merge` puts it into the settings of this moment, with its effects or not at all; see `save`. */
+  private async record(block: SettingsBlock, merge: (settings: SettingsValue) => SettingsValue, origin: SettingsOrigin) {
+    const { store, engine, sessions } = this.host
     // Re-read current settings after async checks in case unrelated blocks were saved concurrently.
     const old = store.settings()
-    const settings = rules.merge(old, parsed, id)
-    if (JSON.stringify(SettingsSchema.parse(settings)) === JSON.stringify(old)) {
+    const settings: SettingsValue = { paused: old.paused, ...canonicalSettings(merge(old)) }
+    if (JSON.stringify(settings) === JSON.stringify(old)) {
       const delivery = await sessions.delivery(`settings:${block}`)
       return { saved: true, revision: store.blockRevision(block), policy_changed: false, restarting: false, context_delivery: delivery }
     }
     const restarting = setupChanged(old, settings) || !this.host.setup.configured()
+    if (restarting) store.config?.assertLoadable()
     const before = policyVersion(old), after = policyVersion(settings)
     const scope = (version: SettingsValue) => ({
       scope: (input: { source: string; meta: Record<string, unknown> }) => this.host.sources.scope(input, version) })
-    const effects = before === after ? new Map() : policyEffects(store.tickets.open(), old, SettingsSchema.parse(settings), scope)
-    const notified = [...effects.keys()]
-    store.atomic(() => {
-      store.saveSettings(SettingsSchema.parse(settings), { source: origin, block, policyVersion: after, policyChanged: before !== after, notified })
+    const effects = before === after ? new Map() : policyEffects(store.tickets.open(), old, settings, scope)
+    const nextRevision = store.saveBlock(block, settings, () => {
       if (origin !== 'tool') sessions.notify(...settingsNotice(block, changedPaths(old, settings)))
       if (before !== after) engine.policyChanged(before, after, effects)
+      store.markApplied()
     })
-    // Rewrite worker command shims immediately when `blockedCommands` changes.
-    const blocked = settings.executor.blockedCommands
-    const changed = blocked.join(' ') !== old.executor.blockedCommands.join(' ')
-    if (changed) await this.host.setup.blockCommands(blocked)
     // When restarting, the notice stays pending until after the restart; `setup.restart()` defers until this call returns.
     const delivery = restarting ? 'pending' : await sessions.delivery(`settings:${block}`)
     if (restarting) this.host.setup.restart()
     else this.host.requestPass()
-    return { saved: true, revision: store.blockRevision(block), policy_changed: before !== after, restarting, context_delivery: delivery }
+    return { saved: true, revision: nextRevision, policy_changed: before !== after, restarting, context_delivery: delivery }
+  }
+  /**
+   * Gives settings and prompts edited on disk while dsh-superagent was stopped the effects a save has: open tickets hear of a
+   * Policy change that bears on them, and the main Session of every block that changed. `Runtime` calls it once at startup,
+   * before any work resumes; a save whose process died between its file and its effects is caught up the same way.
+   */
+  applyDiskEdits(): void {
+    const { store, engine, sessions } = this.host
+    const now = store.settings(), applied = store.appliedSettings()
+    store.atomic(() => {
+      if (applied) {
+        const old = { paused: now.paused, ...applied }
+        const before = policyVersion(old), after = policyVersion(now)
+        if (before !== after) engine.policyChanged(before, after, policyEffects(store.tickets.open(), old, now, startupScope()))
+        for (const block of ['policy', 'eval', 'executor'] as const) {
+          const changed = changedPaths(old[block], now[block], block)
+          if (changed.length) sessions.notify(...settingsNotice(block, changed))
+        }
+        // A Source whose file is gone reads as its defaults, or, when its kind is no built-in one, no longer at all.
+        for (const id of new Set([...Object.keys(BUILTIN_SOURCES), ...Object.keys(now.sources)])) {
+          const changed = changedPaths(old.sources[id], now.sources[id], `sources.${id}`)
+          if (changed.length) sessions.notify(...settingsNotice(`source:${id}`, changed))
+        }
+      }
+      if (store.config?.promptsEdited()) sessions.notify(...promptsNotice(store.config.promptRevision()))
+      store.markApplied()
+    })
   }
   /**
    * Pauses or resumes processing (new evaluations, worker dispatch, and channel delivery, while Sources continue recording
-   * Triggers); saved in its own `'pause'` block so concurrent `executor` edits remain valid across it.
+   * Triggers); persisted in SQLite operational state so it works even when config files are read-only.
    * @returns Whether processing is now paused (`{ paused }`).
    */
   async pause(paused: boolean, origin: SettingsOrigin): Promise<{ paused: boolean }> {
@@ -216,18 +287,17 @@ export class Settings {
     const old = store.settings()
     if (old.paused === paused) return { paused }
     store.atomic(() => {
-      const record = { source: origin, block: 'pause' as const, policyVersion: policyVersion(old), policyChanged: false, notified: [] }
-      store.saveSettings({ ...old, paused }, record)
+      store.setPaused(paused)
       if (origin !== 'tool') sessions.notify(...settingsNotice('pause', ['paused']))
     })
     await sessions.delivery('settings:pause')
     this.host.requestPass()
     return { paused }
   }
-  /** Returns the IDs of installed, enabled Sources whose policy section can synchronize now (empty while setup is not configured). */
+  /** Returns the IDs of installed, enabled Sources whose policy section can synchronize now (empty when read-only or waiting for setup). */
   syncable(): string[] {
     const { sources } = this.host
-    if (!this.host.setup.configured()) return []
+    if (this.readOnly() || !this.host.setup.configured()) return []
     return sources.instances().filter(instance => instance.installed && instance.enabled).flatMap(instance => {
       const sync = sources.kind(instance.id)?.policy?.sync
       const part = sources.policyPart(instance.id)
@@ -235,12 +305,13 @@ export class Settings {
     })
   }
   /**
-   * Synchronizes source `id`'s policy section from its external source of truth, saves it as a `'policy'` revision when
+   * Synchronizes source `id`'s policy section from its external source of truth, saves it to `policy.yaml` when
    * changed, and records the outcome in the `sync:<id>` health entry (scheduling exponential-backoff retries via `retrySync` on failure).
    * @returns The synchronized policy section for `id`.
-   * @throws UserError (`nothingToSync`) when `id` cannot sync now, `SettingsConflict` if the `'policy'` block changed during synchronization, or the underlying sync error on failure.
+   * @throws UserError (`configReadOnly` or `nothingToSync`), `SettingsConflict` if the `'policy'` block changed during synchronization, or the underlying sync error on failure.
    */
   async sync(id: string) {
+    if (this.readOnly()) throw new UserError('configReadOnly')
     const { store, sources } = this.host
     if (!this.syncable().includes(id)) throw new UserError('nothingToSync', { source: id })
     const health = this.syncHealth(id)

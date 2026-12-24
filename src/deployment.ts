@@ -1,7 +1,7 @@
 /** Plugin configuration and startup verification for repository access and agent CLI identities. */
-import { LIMITS } from './limits.ts'
+import { DEFAULT_PROMPT_MAX_CHARS, LIMITS } from './limits.ts'
 import { accessSync, constants, statSync } from 'node:fs'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import type { Volatile } from '@deepseek-ai/cordis'
 import s from '@deepseek-ai/schemastery'
 import { z } from 'zod'
@@ -11,10 +11,14 @@ import { SetupError } from './setup.ts'
 
 const reason = (error: unknown): string => error instanceof Error ? error.message : String(error)
 const absolute = (description: string) => s.string().pattern(/^\//).description(`${description} Absolute path.`)
-/** Plugin configuration of the dsh-superagent entry. Volatile fields apply without a restart because dsh-superagent reads them on each use; changing `stateDir` remounts the plugin. */
+/** Plugin configuration of the dsh-superagent entry. Volatile fields apply without a restart because dsh-superagent reads them on each use; changing `stateDir`, `configDir`, or `configReadOnly` remounts the plugin. */
 export const Config = s.object({
   stateDir: absolute('Directory for the database, locks, worker shims, the agent\'s git configuration and, by default, the ticket directories.').required(),
-  promptMaxChars: s.number().min(LIMITS.promptMaxChars.min).max(LIMITS.promptMaxChars.max).step(1).default(100000)
+  configDir: s.string().pattern(/^(\/.*)?$/).default('')
+    .description('Directory holding YAML settings and Markdown prompt files. Absolute path; defaults to <stateDir>/config (overridden by DSH_SUPERAGENT_CONFIG_DIR).'),
+  configReadOnly: s.boolean().default(false)
+    .description('Disable editing settings and prompts from the web panel and tools (overridden by DSH_SUPERAGENT_CONFIG_READONLY).'),
+  promptMaxChars: s.number().min(LIMITS.promptMaxChars.min).max(LIMITS.promptMaxChars.max).step(1).default(DEFAULT_PROMPT_MAX_CHARS)
     .description('Largest saved prompt configuration, in characters.').volatile(),
   admissionContextMaxPages: s.number().min(LIMITS.admissionContextMaxPages.min).max(LIMITS.admissionContextMaxPages.max).step(1).default(10)
     .description('Pages of thread context one assessment may read.').volatile(),
@@ -24,6 +28,8 @@ export const Config = s.object({
 export type DeploymentConfig = ReturnType<typeof Config>
 export interface Machine {
   stateDir: string
+  configDir: string
+  configReadOnly: boolean
   promptMaxChars: Volatile<number>
   admissionContextMaxPages: Volatile<number>
   admissionContextTimeoutMs: Volatile<number>
@@ -34,12 +40,29 @@ const MOVED: Record<string, string> = {
   worktreeRoot: 'the ticket directory of the Execution settings', blockedCommands: 'in the Execution settings',
 }
 
+function parseBoolEnv(raw: string | undefined, name: string): boolean | undefined {
+  const value = raw?.trim()
+  if (!value) return undefined
+  switch (value.toLowerCase()) {
+    case '1': case 'true': case 'yes': return true
+    case '0': case 'false': case 'no': return false
+    default: throw new Error(`${name} must be a boolean (true/false/1/0), got ${JSON.stringify(value)}`)
+  }
+}
+
 /** Read machine settings and reject unknown configuration keys (naming where deprecated keys moved). */
-export function machineOf(config: DeploymentConfig): Machine {
+export function machineOf(config: DeploymentConfig, env: NodeJS.ProcessEnv = process.env): Machine {
   const unknown = Object.keys(config).filter(key => !(key in (Config.dict ?? {})))
   if (unknown.length) throw new Error(`dsh-superagent configuration has keys it does not use: ${unknown.map(key => MOVED[key] ? `${key} (now ${MOVED[key]})` : key).join(', ')}; docs/006-deployment.md lists the keys`)
   const { stateDir, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs } = config
-  return { stateDir, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs }
+  const envConfigDir = env.DSH_SUPERAGENT_CONFIG_DIR?.trim()
+  if (envConfigDir && !isAbsolute(envConfigDir)) {
+    throw new Error(`DSH_SUPERAGENT_CONFIG_DIR must be an absolute path, got ${JSON.stringify(envConfigDir)}`)
+  }
+  const rawConfigDir = envConfigDir || config.configDir?.trim() || ''
+  const configDir = rawConfigDir ? resolve(rawConfigDir) : join(stateDir, 'config')
+  const configReadOnly = parseBoolEnv(env.DSH_SUPERAGENT_CONFIG_READONLY, 'DSH_SUPERAGENT_CONFIG_READONLY') ?? Boolean(config.configReadOnly)
+  return { stateDir, configDir, configReadOnly, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs }
 }
 
 export const GithubAccountsSchema = z.object({

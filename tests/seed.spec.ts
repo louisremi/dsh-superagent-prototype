@@ -1,13 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { Prompts } from '../src/app/prompts.ts'
+import { ConfigStore, loadConfigDir, writeConfigDir } from '../src/app/config-store.ts'
+import { Prompts, builtInBase, builtInParts, defaultPrompts } from '../src/app/prompts.ts'
 import { Store } from '../src/app/store.ts'
-import { seedForkRules } from '../src/fork-rules.ts'
-import { DEFAULT_BRANCH_PREFIX, DEFAULT_GITHUB_CLI, DEFAULT_TICKET_ROOT_NAME, defaultPrepareCommand, parseRoleModel, resolveSeedPlan, writeSeedDatabase } from '../src/seed.ts'
+import { KV } from '../src/kv.ts'
+import { SettingsSchema } from '../src/policy.ts'
+import { DEFAULT_BRANCH_PREFIX, DEFAULT_GITHUB_CLI, DEFAULT_TICKET_ROOT_NAME, defaultPrepareCommand, exportFromDatabase, initConfigDir, parseRoleModel, resolveSeedPlan, writeSeedDatabase } from '../src/seed.ts'
 
 const dirs: string[] = []
 function tempDir(): string {
@@ -231,8 +233,8 @@ describe('resolveSeedPlan', () => {
   })
 })
 
-describe('writeSeedDatabase and CLI', () => {
-  it('writes settings, fork rules, and prompt revision 1 cleanly with no lingering WAL file', () => {
+describe('writeSeedDatabase, initConfigDir, exportFromDatabase and CLI', () => {
+  it('writes YAML/Markdown config files, fork rules, and operational paused state cleanly with no lingering WAL file', () => {
     const dir = tempDir()
     const db = join(dir, 'orchestrator.sqlite')
     const plan = resolveSeedPlan({
@@ -242,25 +244,28 @@ describe('writeSeedDatabase and CLI', () => {
         DSH_SUPERAGENT_COMMIT_AUTHOR: 'Bot <bot@example.invalid>',
       },
     })
-    writeSeedDatabase(db, plan)
+    const configDir = writeSeedDatabase(db, plan)
     expect(existsSync(`${db}-wal`)).toBe(false)
+    expect(configDir).toBe(join(dir, 'config'))
+    expect(existsSync(join(configDir, 'policy.yaml'))).toBe(true)
+    expect(existsSync(join(configDir, 'sources', 'github.yaml'))).toBe(true)
+    // Only the section the commit author goes into.
+    expect(readdirSync(join(configDir, 'prompts'))).toEqual(['delivery.md'])
 
-    const store = new Store(db)
+    const config = new ConfigStore(configDir)
+    const store = new Store(db, () => {}, config)
     try {
       expect(store.settings().paused).toBe(false)
       expect(store.settings().policy.rules.some(rule => rule.id === 'pr-review')).toBe(true)
       expect(store.settings().sources.github?.config.observePulls).toBe(true)
-      expect(seedForkRules(store)).toEqual([])
       const prompts = new Prompts(store, () => 100000, () => undefined, () => false)
-      expect(prompts.current().revision).toBe(1)
       expect(prompts.current().config.delivery).toContain('Commit as author: Bot <bot@example.invalid>.')
-      expect(prompts.version(0).config.delivery).not.toContain('Commit as author:')
     } finally {
       store.close()
     }
   })
 
-  it('preserves explicit DSH_SUPERAGENT_GITHUB_OBSERVE_PULLS=false after writeSeedDatabase and seedForkRules', () => {
+  it('preserves explicit DSH_SUPERAGENT_GITHUB_OBSERVE_PULLS=false after writeSeedDatabase', () => {
     const dir = tempDir()
     const db = join(dir, 'orchestrator.sqlite')
     const plan = resolveSeedPlan({
@@ -270,20 +275,18 @@ describe('writeSeedDatabase and CLI', () => {
         DSH_SUPERAGENT_GITHUB_OBSERVE_PULLS: 'false',
       },
     })
-    writeSeedDatabase(db, plan)
+    const configDir = writeSeedDatabase(db, plan)
 
-    const store = new Store(db)
+    const store = new Store(db, () => {}, new ConfigStore(configDir))
     try {
       expect(store.settings().policy.rules.some(rule => rule.id === 'pr-review')).toBe(true)
-      expect(store.settings().sources.github?.config.observePulls).toBe(false)
-      expect(seedForkRules(store)).toEqual([])
       expect(store.settings().sources.github?.config.observePulls).toBe(false)
     } finally {
       store.close()
     }
   })
 
-  it('preserves explicit custom policy.rules from a seed file without seedForkRules re-adding omitted rules', () => {
+  it('preserves explicit custom policy.rules from a seed file without adding omitted fork rules', () => {
     const dir = tempDir()
     const db = join(dir, 'orchestrator.sqlite')
     const plan = resolveSeedPlan({
@@ -293,20 +296,67 @@ describe('writeSeedDatabase and CLI', () => {
         },
       },
     })
-    writeSeedDatabase(db, plan)
+    const configDir = writeSeedDatabase(db, plan)
 
-    const store = new Store(db)
+    const store = new Store(db, () => {}, new ConfigStore(configDir))
     try {
       expect(store.settings().policy.rules.map(r => r.id)).toEqual(['custom-only'])
       expect(store.settings().sources.github?.config.observePulls).toBe(false)
-      expect(seedForkRules(store)).toEqual([])
-      expect(store.settings().policy.rules.map(r => r.id)).toEqual(['custom-only'])
     } finally {
       store.close()
     }
   })
 
-  it('supports --resolve and --write via CLI', () => {
+  it('scaffolds a valid config folder via initConfigDir and refuses overwriting unless forced', () => {
+    const dir = tempDir()
+    const configDir = join(dir, 'config')
+    initConfigDir(configDir)
+    const loaded = new ConfigStore(configDir)
+    expect(loaded.settings(false).policy.rules.some(rule => rule.id === 'pr-review')).toBe(true)
+    expect(loaded.settings(false).sources.github?.config.observePulls).toBe(true)
+    expect(loaded.prompts()).toEqual(defaultPrompts())
+    expect(() => initConfigDir(configDir)).toThrow(/already contains config files/)
+    expect(() => initConfigDir(configDir, { force: true })).not.toThrow()
+  })
+
+  it('exports legacy SQLite settings and prompts via exportFromDatabase without deleting legacy KV rows', () => {
+    const dir = tempDir()
+    const db = join(dir, 'orchestrator.sqlite')
+    const configDir = join(dir, 'exported')
+    const legacySettings = SettingsSchema.parse({
+      paused: true,
+      eval: { mode: 'auto', timeoutSeconds: 90 },
+      policy: { sources: { github: { allowed: [{ id: 'alice:123' }] } } },
+      sources: { github: { enabled: true, config: { repository: 'acme/legacy', cli: '/usr/local/bin/gh', observePulls: true } } },
+    })
+    const legacyPrompts = { ...defaultPrompts(), scope: 'Legacy scope.', skills: { deploy: 'Deploy carefully.' } }
+    const seedStore = new Store(db)
+    try {
+      seedStore.set(KV.settings.revision, 1)
+      seedStore.set(KV.settings.version(1), { revision: 1, savedAt: '2026-09-01T00:00:00Z', source: 'panel', policyVersion: 'v', policyChanged: true, notified: [], settings: legacySettings })
+      seedStore.set(KV.prompts.revision, 1)
+      seedStore.set(KV.prompts.version(1), { revision: 1, previousRevision: 0, savedAt: '2026-09-01T00:00:00Z', source: 'panel', config: legacyPrompts })
+    } finally {
+      seedStore.close()
+    }
+    const result = exportFromDatabase(db, configDir)
+    expect(result).toEqual({ configDir, paused: true, hasLegacySettings: true, hasLegacyPrompts: true, removed: [] })
+    const config = new ConfigStore(configDir)
+    const reopened = new Store(db, () => {}, config)
+    try {
+      expect(reopened.paused()).toBe(true)
+      expect(reopened.settings()).toMatchObject(legacySettings)
+      expect(config.prompts()).toEqual(legacyPrompts)
+      // Legacy KV rows remain intact for rollback safety.
+      expect(reopened.readLegacySettings()).toEqual(legacySettings)
+      expect(reopened.readLegacyPrompts()).toEqual(legacyPrompts)
+    } finally {
+      reopened.close()
+    }
+  })
+
+  // Each step starts a Node process, which takes seconds on a busy machine.
+  it('supports --resolve, --write, --init and --export via CLI', { timeout: 30_000 }, () => {
     const dir = tempDir()
     const seedPath = join(dir, 'seed.json')
     const dbPath = join(dir, 'orchestrator.sqlite')
@@ -335,5 +385,112 @@ describe('writeSeedDatabase and CLI', () => {
     )
     expect(existsSync(dbPath)).toBe(true)
     expect(existsSync(`${dbPath}-wal`)).toBe(false)
+    expect(existsSync(join(dir, 'config', 'sources', 'github.yaml'))).toBe(true)
+
+    const initDir = join(dir, 'init-cfg')
+    execFileSync(
+      process.execPath,
+      ['--experimental-transform-types', '--no-warnings', script, '--init', initDir],
+      { env: { PATH: process.env.PATH } },
+    )
+    expect(existsSync(join(initDir, 'policy.yaml'))).toBe(true)
+    // The team sections follow the built-in text until the team writes its own.
+    expect(existsSync(join(initDir, 'prompts'))).toBe(false)
+
+    // Verify writeConfigDir round-trip works cleanly via CLI --export as well.
+    const exportDir = join(dir, 'exported-cli')
+    const legacyDb = join(dir, 'legacy.sqlite')
+    const s = new Store(legacyDb)
+    s.set(KV.settings.revision, 1)
+    s.set(KV.settings.version(1), { revision: 1, savedAt: '2026-09-01T00:00:00Z', source: 'panel', policyVersion: 'v', policyChanged: false, notified: [], settings: SettingsSchema.parse({ paused: true }) })
+    s.close()
+    const exported = JSON.parse(execFileSync(
+      process.execPath,
+      ['--experimental-transform-types', '--no-warnings', script, '--export', legacyDb, '--config-dir', exportDir],
+      { encoding: 'utf8', env: { PATH: process.env.PATH } },
+    )) as { configDir: string; paused: boolean }
+    expect(exported).toMatchObject({ configDir: exportDir, paused: true })
+    expect(existsSync(join(exportDir, 'eval.yaml'))).toBe(true)
   })
+})
+
+describe('seeding beside existing files', () => {
+  it('refuses a folder that holds only a skill, an override or another source, and keeps those files when forced', () => {
+    for (const path of ['prompts/skills/release.md', 'prompts/overrides/runtime/work.md', 'sources/slack.yaml']) {
+      const configDir = join(tempDir(), 'config'), file = join(configDir, path)
+      mkdirSync(join(file, '..'), { recursive: true })
+      const text = path.endsWith('.md') ? 'Written by hand.\n' : 'enabled: false\n'
+      writeFileSync(file, text)
+      expect(() => initConfigDir(configDir)).toThrow(/already contains config files/)
+      initConfigDir(configDir, { force: true })
+      expect(readFileSync(file, 'utf8')).toBe(text)
+      expect(() => new ConfigStore(configDir)).not.toThrow()
+    }
+  })
+  it('validates prompt overrides of a seed file before it writes anything', () => {
+    for (const [part, text, message] of [['runtime/policy', 'No placeholders.', /must keep/], ['runtime/wrok', 'Typo.', /Unknown built-in prompt part/],
+      ['../../escaped', 'Out.', /Unknown built-in prompt part/], ['runtime/work', ' ', /cannot be empty/]] as const) {
+      const dir = tempDir()
+      const plan = resolveSeedPlan({ seedJson: { prompts: { overrides: { [part]: { text } } } } })
+      expect(() => writeSeedDatabase(join(dir, 'db.sqlite'), plan)).toThrow(message)
+      expect([existsSync(join(dir, 'config')), existsSync(join(dir, 'db.sqlite'))]).toEqual([false, false])
+    }
+    const dir = tempDir()
+    const configDir = writeSeedDatabase(join(dir, 'db.sqlite'), resolveSeedPlan({ seedJson: { prompts: { overrides: { 'runtime/work': { text: 'Ours.' } } } } }))
+    expect(new ConfigStore(configDir).prompts().overrides).toEqual({ 'runtime/work': { text: 'Ours.', base: builtInBase(builtInParts()['runtime/work'].text) } })
+  })
+  it('exports nothing when dsh-superagent would refuse to load the result, and says why', () => {
+    const dir = tempDir(), db = join(dir, 'orchestrator.sqlite')
+    const store = new Store(db)
+    store.set(KV.settings.revision, 1)
+    store.set(KV.settings.version(1), { revision: 1, savedAt: '', source: 'panel', policyVersion: 'v', policyChanged: false, notified: [],
+      settings: SettingsSchema.parse({ sources: { github: { enabled: true, config: {} }, feishu: { enabled: true, config: { readPageSize: 1_000_000 } } } }) })
+    store.close()
+    expect(() => exportFromDatabase(db, join(dir, 'config'))).toThrow(/feishu\.yaml.*readPageSize/)
+    expect(existsSync(join(dir, 'config'))).toBe(false)
+  })
+})
+
+it('exports an override that lacks a placeholder its template requires by now', () => {
+  const dir = tempDir(), db = join(dir, 'orchestrator.sqlite'), configDir = join(dir, 'config')
+  const store = new Store(db)
+  store.set(KV.prompts.version(1), { revision: 1, previousRevision: null, savedAt: '', source: 'panel',
+    config: { ...defaultPrompts(), overrides: { 'runtime/policy': { text: 'Rules: {rules}', base: 'b' } } } })
+  store.set(KV.prompts.revision, 1)
+  store.close()
+  exportFromDatabase(db, configDir)
+  expect(loadConfigDir(configDir).prompts.overrides).toEqual({ 'runtime/policy': { text: 'Rules: {rules}', base: 'b' } })
+})
+
+it('replaces the config files of an earlier export when forced, and names those it removed', () => {
+  const dir = tempDir(), db = join(dir, 'orchestrator.sqlite'), configDir = join(dir, 'config')
+  const save = (revision: number, sources: Record<string, unknown>, prompts: Partial<ReturnType<typeof defaultPrompts>>) => {
+    const store = new Store(db)
+    store.set(KV.settings.version(revision), { revision, savedAt: '', source: 'panel', policyVersion: '', policyChanged: false, notified: [],
+      settings: SettingsSchema.parse({ sources: { github: { enabled: true, config: {} }, ...sources } }) })
+    store.set(KV.settings.revision, revision)
+    store.set(KV.prompts.version(revision), { revision, previousRevision: null, savedAt: '', source: 'panel', config: { ...defaultPrompts(), ...prompts } })
+    store.set(KV.prompts.revision, revision)
+    store.close()
+  }
+  save(1, { slack: { enabled: true, config: {} } }, { skills: { deploy: 'Deploy.', release: 'Release.' }, overrides: { 'runtime/work': { text: 'Old.', base: 'b' } } })
+  expect(exportFromDatabase(db, configDir).removed).toEqual([])
+  writeFileSync(join(configDir, 'README.md'), 'Ours.\n')
+  save(2, {}, { skills: { release: 'Release.' } })
+  expect(exportFromDatabase(db, configDir, { force: true }).removed).toEqual(['prompts/overrides/runtime/work.md', 'prompts/skills/deploy.md', 'sources/slack.yaml'])
+  const { settings, prompts } = loadConfigDir(configDir)
+  expect([Object.keys(settings.sources), prompts]).toEqual([['github'], { ...defaultPrompts(), skills: { release: 'Release.' } }])
+  expect([existsSync(join(configDir, 'README.md')), existsSync(join(configDir, 'prompts', 'overrides'))]).toEqual([true, false])
+})
+
+it('leaves no config folder behind when the database cannot record the seeded pause', () => {
+  const dir = tempDir(), configDir = join(dir, 'config'), plan = resolveSeedPlan({ seedJson: { paused: true } })
+  // A folder in the database's place cannot be opened, whoever runs the test.
+  mkdirSync(join(dir, 'orchestrator.sqlite'))
+  expect(() => writeSeedDatabase(join(dir, 'orchestrator.sqlite'), plan, configDir)).toThrow()
+  expect(existsSync(configDir)).toBe(false)
+  rmSync(join(dir, 'orchestrator.sqlite'), { recursive: true })
+  writeSeedDatabase(join(dir, 'orchestrator.sqlite'), plan, configDir)
+  const store = new Store(join(dir, 'orchestrator.sqlite'))
+  try { expect(store.paused()).toBe(true) } finally { store.close() }
 })

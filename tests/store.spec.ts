@@ -189,15 +189,58 @@ it('closes a database it cannot open as this version\'s, so a later attempt can 
     expect(close).toHaveBeenCalledOnce()
   } finally { close.mockRestore() }
 })
-it('keeps the settings as versions: the current settings are the snapshot of the current revision, kept nowhere else', () => {
-  const store = new Store(join(directory, 'orchestrator.sqlite'))
+it('persists operational paused state in SQLite without writing settings history snapshots', () => {
+  const path = join(directory, 'orchestrator.sqlite')
+  const store = new Store(path)
   expect(store.settings()).toEqual(SettingsSchema.parse({}))
-  store.saveSettings({ ...store.settings(), paused: true }, { source: 'panel', block: 'pause', policyVersion: 'v', policyChanged: false, notified: [] })
-  store.saveSettings({ ...store.settings(), executor: { ...store.settings().executor, maxWorkers: 5 } })
+  store.setPaused(true)
+  store.saveBlock('executor', { ...store.settings(), executor: { ...store.settings().executor, maxWorkers: 5 } })
   expect(store.settings()).toMatchObject({ paused: true, executor: { maxWorkers: 5 } })
-  expect(store.settingsHistory().map(version => [version.revision, version.source])).toEqual([[2, 'internal'], [1, 'panel']])
-  expect([store.get(KV.settings.revision), store.blockRevision('pause'), store.keys('settings').filter(name => name === 'settings')]).toEqual([2, 1, []])
+  expect(store.get(KV.settings.revision)).toBeUndefined()
+  expect(store.blockRevision('executor')).toBe(1)
   store.close()
+  const reopened = new Store(path)
+  expect(reopened.paused()).toBe(true)
+  expect(reopened.settings().paused).toBe(true)
+  reopened.close()
+})
+
+it('stays paused over the upgrade from settings kept in SQLite, until a person resumes it', () => {
+  const path = join(directory, 'orchestrator.sqlite')
+  const legacy = new Store(path)
+  legacy.set(KV.settings.revision, 2)
+  legacy.set(KV.settings.version(2), { revision: 2, savedAt: '', source: 'panel', policyVersion: '', policyChanged: false, notified: [],
+    settings: SettingsSchema.parse({ paused: true }) })
+  legacy.delete(KV.runtime.paused)
+  legacy.close()
+  const upgraded = new Store(path)
+  expect(upgraded.paused()).toBe(true)
+  upgraded.setPaused(false)
+  upgraded.close()
+  const reopened = new Store(path)
+  expect(reopened.paused()).toBe(false)
+  reopened.close()
+})
+
+it('takes over a pause the earlier version saved after an export opened its database', () => {
+  const path = join(directory, 'orchestrator.sqlite')
+  const save = (revision: number, paused: boolean) => {
+    const legacy = new Store(path)
+    legacy.set(KV.settings.version(revision), { revision, savedAt: '', source: 'panel', policyVersion: '', policyChanged: false, notified: [],
+      settings: SettingsSchema.parse({ paused }) })
+    legacy.set(KV.settings.revision, revision)
+    legacy.close()
+  }
+  const paused = () => { const store = new Store(path); try { return store.paused() } finally { store.close() } }
+  save(1, false)
+  expect(paused()).toBe(false)
+  save(2, true)
+  expect(paused()).toBe(true)
+  // From then on the pause is this version's own.
+  const upgraded = new Store(path)
+  upgraded.setPaused(false)
+  upgraded.close()
+  expect(paused()).toBe(false)
 })
 
 it('replaces a working-set column an earlier build defined otherwise, and drops one this version no longer has', () => {

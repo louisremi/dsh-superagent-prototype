@@ -60,18 +60,57 @@ it('saves the Eval block on the Policy settings and the Executor with its execut
     'settings/executor'])
 })
 
-it('loads configuration history on demand with localized changes, Source field labels and notified Tickets', async () => {
-  server.history = { current: 3, policyVersion: 'abcdef1234567890', items: [{ revision: 3, savedAt: '2026-09-22T00:00:00Z',
-    source: 'sync', policyVersion: 'abcdef1234567890', policyChanged: true, notified: [{ id: 't1', title: '修复回归' }], block: 'policy',
-    changes: [{ code: 'mode', from: 'off', to: 'observe' }, { code: 'sourceRowsAdded', source: 'feishu', field: 'allowed', items: ['Bob'],
-      part: true }, { code: 'sourceField', source: 'feishu', field: 'syncChat', from: '', to: 'oc_team', part: true }] }] }
+it('disables settings and prompts editing in read-only mode while showing the banner and keeping pause active', async () => {
+  server.setup.config = { dir: '/srv/git-config', readOnly: true, readOnlyReason: 'configured' }
   await mount()
   await click(zh['tab.eval'])
   await click(find(zh['tab.settings'], '.dt-status-head button'))
-  expect(server.requests.some(request => request.path === 'policy/history')).toBe(false)
-  await click(zh.configHistory)
-  for (const expected of ['第 3 次保存 · 从群同步', '生成策略版本 abcdef12', '接单模式：关闭 → 仅观察', '飞书 · 能发起工作的飞书用户 新增：Bob', '飞书 · 同步来源群：未设置 → oc_team',
-    '因策略变更通知了 1 个进行中的工单：修复回归']) expect(text()).toContain(expected)
+  expect(text()).toContain('/srv/git-config')
+  expect(all('.dt-savebar')).toHaveLength(0)
+  expect(field<HTMLInputElement>(zh.evalTimeout).closest('fieldset')?.disabled).toBe(true)
+  // Rules remain expandable in read-only mode for inspection.
+  await click(all('.dt-disclosure-row')[0]!)
+  expect(all('.dt-rule-body')).toHaveLength(1)
+  await click(find(zh['settingsGroup.execution'], '.dt-settings-link'))
+  expect(text()).toContain('/srv/git-config')
+  expect(field<HTMLInputElement>(zh.maxWorkers).closest('fieldset')?.disabled).toBe(true)
+  await click(find(zh['settingsGroup.source'], '.dt-settings-link'))
+  expect(text()).toContain('/srv/git-config')
+  await click(find(zh['settingsGroup.prompts'], '.dt-settings-link'))
+  expect(text()).toContain('/srv/git-config')
+  expect(document.querySelector<HTMLTextAreaElement>('textarea.dt-editor')?.readOnly).toBe(true)
+  // Operational pause on Execution status stays enabled in read-only mode.
+  await click(zh['tab.execution'])
+  expect((find(zh.pauseProcessing, 'button') as HTMLButtonElement).disabled).toBe(false)
+})
+
+it('shows the saved values instead of a kept draft while read-only, and the draft again once writable', async () => {
+  await mount()
+  await click(zh['tab.execution'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  await type(field<HTMLInputElement>(zh.maxWorkers), '9')
+  server.setup.config = { dir: '/srv/git-config', readOnly: true, readOnlyReason: 'configured' }
+  await remount()
+  expect(field<HTMLInputElement>(zh.maxWorkers).value).toBe('3')
+  expect(all('.dt-savebar')).toHaveLength(0)
+  server.setup.config = { dir: '/srv/git-config', readOnly: false, readOnlyReason: null }
+  await remount()
+  expect(field<HTMLInputElement>(zh.maxWorkers).value).toBe('9')
+  expect(all('.dt-savebar')).toHaveLength(1)
+})
+
+it('shows every row of a long list while read-only, whose fieldset would disable the button that opens it', async () => {
+  const allowed = Array.from({ length: 10 }, (_, index) => ({ id: `ou_${index}`, name: `Person ${index}` }))
+  const { policy } = server.settings
+  server.settings = { ...server.settings, policy: { ...policy, sources: { ...policy.sources, feishu: { ...policy.sources.feishu!, allowed } } } }
+  await mount()
+  await click(zh['tab.eval'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  expect(all('.dt-rows-summary')).toHaveLength(1)
+  server.setup.config = { dir: '/srv/git-config', readOnly: true, readOnlyReason: 'configured' }
+  await remount()
+  expect(all('.dt-rows-summary')).toHaveLength(0)
+  expect(all('.dt-rows-item').length).toBeGreaterThanOrEqual(10)
 })
 
 it('shows save and discard only while a settings block has edits, at the end of that block', async () => {

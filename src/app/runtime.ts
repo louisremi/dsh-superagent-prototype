@@ -25,6 +25,7 @@ import { DshExecutor, sourceTrigger, triggerMessage, workerSessionId } from '../
 import { ticketCard } from './cards.ts'
 import { MasterAssessor } from './assessment.ts'
 import { KV, record } from '../kv.ts'
+import { ConfigStore } from './config-store.ts'
 import { Store } from './store.ts'
 import { evalsHealth } from './views/overview.ts'
 import { TextCache } from './cache.ts'
@@ -60,6 +61,7 @@ const DEFAULT_WORKSPACE_SEEDED = record<true>('fork-default-workspace-seeded')
  * Locks the state directory before opening SQLite so concurrent processes cannot corrupt or double-migrate state.
  */
 export class Runtime extends Service implements SourceHost {
+  readonly config: ConfigStore
   readonly store: Store
   readonly setup: Setup
   readonly prompts: Prompts
@@ -87,8 +89,7 @@ export class Runtime extends Service implements SourceHost {
   private readonly toolHost: MainToolsHost & ExecutorToolsHost
   /** Non-zero while a main-Session tool is executing an Engine command, suppressing self-triggered domain event notices. */
   private quiet = 0
-  /** @param onStore - Fork: runs on the freshly opened Store before anything reads its settings (see src/fork-rules.ts). */
-  constructor(ctx: Context, readonly machine: Machine, restart: () => void, onStore?: (store: Store) => void) {
+  constructor(ctx: Context, readonly machine: Machine, restart: () => void) {
     super(ctx, 'orchestrator')
     const runtime = this
     // Lock the state directory before opening the database so another process cannot migrate or write concurrently.
@@ -98,9 +99,9 @@ export class Runtime extends Service implements SourceHost {
     this.releaseLock = async () => { release() }
     let opened: Store | undefined
     try {
+      const config = this.config = new ConfigStore(machine.configDir, { readOnly: machine.configReadOnly })
       const report = (error: unknown) => { ctx.logger.warn('dsh-superagent: %s', String(error)) }
-      const store = opened = this.store = new Store(join(machine.stateDir, 'orchestrator.sqlite'), report)
-      onStore?.(store)
+      const store = opened = this.store = new Store(join(machine.stateDir, 'orchestrator.sqlite'), report, config)
       const setup = this.setup = new Setup({ context: ctx, machine, lifetime: this.lifetime, restart })
       const deployed = () => setup.configured()
         ? environmentOf({ deployment: setup.deployment, sources: this.sources, settings: store.settings() }) : undefined
@@ -121,7 +122,6 @@ export class Runtime extends Service implements SourceHost {
       const link = (trigger: Trigger, signal?: AbortSignal) => sourceLink(links, trigger, signal)
       const environment = (ticket: Ticket) => this.ticketEnvironment(ticket)
       const resources: ResourceHost = { store, pages: new TextCache(4_000_000), prompts, commands, masterId, context: ctx,
-        promptVersion: id => this.sessions.promptVersion(id), mayRead: (id, revision) => this.sessions.mayRead(id, revision),
         feishuPageSize: () => feishuSettings(sources).readPageSize, sourceLink: link }
       const sessions = this.sessions = new Sessions({ context: ctx, store, prompts, effects, health: board.claim('models'), masterId,
         lifetime: this.lifetime,
@@ -195,7 +195,7 @@ export class Runtime extends Service implements SourceHost {
     const { setup: { deployment }, sources } = this
     return ticketEnvironment({ deployment, sources, settings: this.store.settings(), ticket, ...trigger ? { trigger } : {} })
   }
-  checkSetup(): void { this.setup.check() }
+  checkSetup(): void { this.config.assertLoadable(); this.setup.check() }
   receive(trigger: Trigger): ReceiveResult { return this.passes.receive(trigger) }
   idle(): Promise<void> { return this.passes.idle() }
   pump(): Promise<void> { return this.passes.pump() }
@@ -206,6 +206,17 @@ export class Runtime extends Service implements SourceHost {
   private async initialize(): Promise<void> {
     // Register management HTTP routes before setup completes so operators can fix setup problems in the UI.
     this.disposers.push(registerHttp(this.ctx, this.httpHost()))
+    // Before any work resumes, and also while setup waits, so a later save does not pass for the edit on disk.
+    this.settings.applyDiskEdits()
+    const override = (part: string) => join(this.config.dir, 'prompts', 'overrides', `${part}.md`)
+    for (const part of this.config.unusedOverrides()) {
+      this.ctx.logger.warn('dsh-superagent does not use the prompt override %s: this version has no built-in part of that name; rename or delete the file',
+        override(part))
+    }
+    for (const { part, missing } of this.config.incompleteOverrides()) {
+      this.ctx.logger.warn('The prompt override %s lacks %s, so agents are not told what belongs there; add it to the file and restart, or edit the part in the panel',
+        override(part), missing.join(', '))
+    }
     await this.ensureDefaultWorkspace()
     if (!await this.setup.run(this.store.settings())) {
       this.runtimeHealth.set({ ...health('paused', 'setupPending'), at: now() })
@@ -241,12 +252,12 @@ export class Runtime extends Service implements SourceHost {
   }
   private httpHost(): HttpHost {
     const runtime = this
-    const { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks, setup, passes } = this
-    return { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks,
+    const { config, store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks, setup, passes } = this
+    return { config, store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks,
       get deployment() { return setup.deployment },
       get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem },
       configured: () => setup.configured(), links: () => runtime.links(), ticketEnvironment: ticket => runtime.ticketEnvironment(ticket),
-      checkSetup: () => { setup.check() }, requestPass: () => { passes.request() },
+      checkSetup: () => { runtime.checkSetup() }, requestPass: () => { passes.request() },
       // DSH 0.2.3+ moved the model catalog from `sessionController.modelCatalog()` to `modelController.catalog()`.
       models: () => {
         const controller = this.ctx.get('modelController' as never) as { catalog?: () => Promise<ModelCatalog> } | undefined

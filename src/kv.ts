@@ -2,6 +2,7 @@
  * Typed key-value store keys and key families grouped by the single component that owns and writes each family.
  * Readers and writers refer to a record by its entry here so each key is spelled once with its value type.
  */
+import type { ConfigSettings, RevisionMark } from './app/config-store.ts'
 import type { PromptVersion } from './app/prompts.ts'
 import type { SettingsVersion } from './app/store.ts'
 import type { SettingsSave } from './policy.ts'
@@ -21,16 +22,22 @@ export function family<V, A extends unknown[] = [string]>(prefix: string, format
 export const KV = {
   /** Store: current database schema version. */
   store: { schema: record<number>('schema') },
-  /** Settings: current revision, per-block revision, and saved settings snapshots (including the current one). */
+  /** Legacy SQLite settings snapshots (read only during `--export` migration and schema 11 migration). */
   settings: { revision: record<number>('settings-revision'),
     block: family<number, [block: SettingsSave]>('settings-block-revision:'),
     version: family<SettingsVersion, [revision: number]>('settings-version:') },
-  /** Prompts: current revision and saved prompt versions. */
+  /** Legacy SQLite prompt snapshots (read only during `--export` migration and schema 11 migration). */
   prompts: { revision: record<number>('prompt-revision'), version: family<PromptVersion, [revision: number]>('prompt-version:'),
-    /** The built-in text of a prompt part an override was edited from, by its `base`, which shows what an upgrade changed. */
     builtIn: family<string, [base: string]>('prompt-built-in:') },
-  /** Runtime: the main Session's ID. */
-  runtime: { masterId: record<string>('master-id') },
+  /**
+   * Config folder: the revision and content hash of each settings block and of the prompts, and the settings the Engine last
+   * worked under, which an edit on disk is compared with at the next start.
+   */
+  config: { revision: family<RevisionMark>('config-revision:'), applied: record<ConfigSettings>('config-applied') },
+  /** Runtime: the main Session's ID and operational pause state. */
+  runtime: { masterId: record<string>('master-id'), paused: record<boolean>('paused'),
+    /** The settings version of before the config folder whose pause `paused` was last taken from. */
+    pauseCopied: record<number>('pause-copied') },
   /** Sessions: prompt revisions each Session has worked under, ordered oldest first; the last entry (`.at(-1)`) is its active revision. */
   sessions: { prompts: family<number[], [session: string]>('session-prompts:') },
   /** Schema 11 migration: legacy main-Session queues imported into the effect table. */

@@ -17,15 +17,14 @@ import { initializeRoleModel } from './role-models.ts'
 import { bundledSkills } from './skill-files.ts'
 import { SKILL_PREFIX, type PromptVersion, type Prompts } from './prompts.ts'
 import type { Store } from './store.ts'
-import { KV } from '../kv.ts'
 import type { RegisterTool, Tool } from './tools/tool.ts'
 
 /** Host dependencies used by `Sessions`. */
 export interface SessionsHost {
   /** DSH Cordis context: sessions, agents, persistence, and their events. */
   readonly context: Context
-  readonly store: Pick<Store, 'tickets' | 'settings' | 'get' | 'set' | 'keys'>
-  readonly prompts: Pick<Prompts, 'current' | 'version' | 'compose' | 'skills'>
+  readonly store: Pick<Store, 'tickets' | 'settings'>
+  readonly prompts: Pick<Prompts, 'current' | 'compose' | 'skills'>
   readonly effects: Pick<Effects, 'enqueue' | 'handle' | 'idle' | 'pending'>
   /** The `models` health entry, which reports managed sessions waiting on a model-budget retry. */
   readonly health: HealthEntry
@@ -80,7 +79,7 @@ function workerJobWait(execution?: { name: string; arguments: unknown }): string
 /**
  * Creates and decorates orchestrator and worker DSH `Agent` sessions with role models, system prompt sections from `Prompts`, runtime skills, and restricted tool sets.
  * `Runtime`, `DshExecutor`, `MasterAssessor`, `Settings`, and management routes/tools use it to ensure sessions, deliver deduplicated messages via `AgentDelivery`, and process ordered `relay` and `notice` effects.
- * Feeds session events into `RetryHealth` to report model budget waits on the `models` `HealthEntry`, and durably records which prompt revisions each session has worked under in `Store` (`KV.sessions.prompts`) to authorize prompt version reads.
+ * Feeds session events into `RetryHealth` to report model budget waits on the `models` `HealthEntry`.
  */
 export class Sessions {
   private readonly agentDelivery: AgentDelivery
@@ -178,21 +177,11 @@ export class Sessions {
   }
   /** Returns the current prompt revision, the active prompt revision of each loaded Session, and whether the main Session still has a pending `'prompts'` notice. */
   status() {
-    const { store, prompts, effects } = this.host
-    const sessions = store.keys(KV.sessions.prompts).flatMap(name => {
-      const sessionId = name.slice(KV.sessions.prompts.prefix.length), revision = store.get(name)?.at(-1)
-      return this.ctx.agents.get(sessionId as SessionId) && revision !== undefined ? [{ sessionId, revision }] : []
-    })
+    const { prompts, effects } = this.host
+    const sessions = [...this.bindings.entries()].flatMap(([agent, binding]) =>
+      !binding.subagent && binding.skills !== undefined && this.ctx.agents.get(agent.id as SessionId)
+        ? [{ sessionId: agent.id, revision: binding.skills.revision }] : [])
     return { revision: prompts.current().revision, sessions, notificationPending: effects.pending('notice', 'prompts') }
-  }
-  /** Returns the prompt version a Session runs under (the one bound on its latest model request, or the current version). */
-  promptVersion(sessionId: string): PromptVersion {
-    const revision = this.host.store.get(KV.sessions.prompts(sessionId))?.at(-1)
-    return revision === undefined ? this.host.prompts.current() : this.host.prompts.version(revision)
-  }
-  /** Whether a Session is authorized to read `revision` (its active revision or any revision it previously ran under). */
-  mayRead(sessionId: string, revision: number): boolean {
-    return revision === this.promptVersion(sessionId).revision || (this.host.store.get(KV.sessions.prompts(sessionId)) ?? []).includes(revision)
   }
   /** Returns a tool registrar for `agent` that renders tool output as JSON text and attaches `output.image` as an image when present. */
   private registerTool(agent: Agent, binding: SessionBinding): RegisterTool {
@@ -308,16 +297,12 @@ export class Sessions {
     }
     binding.skills = { revision: version.revision, dispose: () => { disposers.forEach(dispose => dispose()) } }
   }
-  /** Return the current prompt version, updating the agent's skills and recording the revision in Store when bound to a model request. */
+  /** Return the current prompt version, updating the agent's skills when bound to a model request. */
   private promptFor(agent: Agent, bind: boolean): PromptVersion {
     const version = this.host.prompts.current()
     if (!bind) return version
     const binding = this.bindings.get(agent)
     if (binding) this.bindSkills(binding, version)
-    const { store } = this.host
-    const revisions = store.get(KV.sessions.prompts(agent.id)) ?? []
-    const bound = [...revisions.filter(revision => revision !== version.revision), version.revision]
-    if (revisions.at(-1) !== version.revision) store.set(KV.sessions.prompts(agent.id), bound)
     return version
   }
   /** Releases registrations for `agent` in reverse order (LIFO); disposing its skill scope releases its skills as well. */

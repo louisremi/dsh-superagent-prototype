@@ -1,9 +1,14 @@
 /** Concurrency, retry, and validation tests for settings saves, pause toggling, and policy synchronization. */
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { UserError } from '../src/core/index.ts'
 import { Commands } from '../src/infra/commands.ts'
 import { Setup } from '../src/app/setup.ts'
 import { SettingsConflict } from '../src/app/settings.ts'
+import { loadConfigDir } from '../src/app/config-store.ts'
+import { savePrompts } from '../src/app/prompts.ts'
+import { policyVersion } from '../src/policy.ts'
 import { startRuntime, type Host } from './fixtures/host.ts'
 
 let h: Host | undefined
@@ -98,4 +103,84 @@ it('records nothing for a pause that changes nothing, refuses a sync while setup
   await expect(settings.sync('feishu')).rejects.toThrow(new UserError('nothingToSync', { source: 'feishu' }))
   vi.mocked(Setup.prototype.configured).mockRestore()
   expect(() => settings.block('source:x')).toThrow(new UserError('unknownBlock', { block: 'source:x' }))
+})
+
+it('gives a Policy one version, whichever block a save names and however its optional fields are spelled', async () => {
+  h = await startRuntime()
+  const { settings, store, engine } = h.runtime
+  const changed = vi.spyOn(engine, 'policyChanged')
+  const { policy } = store.settings()
+  // The panel sends a name the operator cleared as '' and an emptied list as [], which the file leaves out.
+  const value = { rules: policy.rules, sources: { ...policy.sources, github: { bots: [{ id: 'dependabot[bot]' }], allowed: [{ id: 'alice' }], admission: {} },
+    feishu: { ...policy.sources.feishu, bots: [], allowed: [{ id: 'ou_alice', name: '' }] } } }
+  expect(await settings.save('policy', value, store.blockRevision('policy'), 'panel')).toMatchObject({ policy_changed: true })
+  expect(changed.mock.calls.map(call => call[1])).toEqual([policyVersion(store.settings())])
+  const revision = store.blockRevision('policy')
+  expect(await settings.save('policy', value, revision, 'panel')).toMatchObject({ policy_changed: false, revision })
+  expect(await settings.save('executor', { ...store.settings().executor, maxWorkers: 7 }, store.blockRevision('executor'), 'panel'))
+    .toMatchObject({ policy_changed: false })
+  expect(changed).toHaveBeenCalledTimes(1)
+  // What a restart loads is the same Policy too.
+  expect(policyVersion({ paused: false, ...loadConfigDir(store.config!.dir).settings })).toBe(policyVersion(store.settings()))
+})
+
+it('saves nothing when a save\'s effects cannot be recorded or its shims written, so saving again applies all of it', async () => {
+  h = await startRuntime()
+  const { settings, store, prompts, sessions } = h.runtime
+  const file = join(store.config!.dir, 'executor.yaml'), scope = join(store.config!.dir, 'prompts', 'scope.md')
+  const executor = store.settings().executor, revision = store.blockRevision('executor')
+  const value = { ...executor, blockedCommands: ['personal-gh'] }
+  const before = readFileSync(file, 'utf8')
+  const shims = vi.spyOn(Setup.prototype, 'blockCommands')
+  const unchanged = () => {
+    expect([readFileSync(file, 'utf8'), existsSync(scope)]).toEqual([before, false])
+    expect([store.settings().executor, store.blockRevision('executor')]).toEqual([executor, revision])
+  }
+  vi.spyOn(store, 'markApplied').mockImplementationOnce(() => { throw new Error('database or disk is full') })
+  await expect(settings.save('executor', value, revision, 'panel')).rejects.toThrow('disk is full')
+  unchanged()
+  expect(shims.mock.lastCall).toEqual([[]])
+  shims.mockRejectedValueOnce(new Error('EACCES'))
+  await expect(settings.save('executor', value, revision, 'panel')).rejects.toThrow('EACCES')
+  unchanged()
+  const { config, revision: promptRevision } = prompts.current()
+  vi.spyOn(sessions, 'notify').mockImplementationOnce(() => { throw new Error('database or disk is full') })
+  await expect(savePrompts(h.runtime, { ...config, scope: 'Ours.' }, promptRevision, 'panel')).rejects.toThrow('disk is full')
+  unchanged()
+  expect(prompts.current()).toMatchObject({ config, revision: promptRevision })
+  expect(await settings.save('executor', value, revision, 'panel')).toMatchObject({ saved: true, revision: revision + 1 })
+  expect(shims.mock.lastCall).toEqual([['personal-gh']])
+  expect(store.settings().executor.blockedCommands).toEqual(['personal-gh'])
+})
+
+it('refuses a save or check that would restart into a config folder that does not load, and keeps running', async () => {
+  h = await startRuntime()
+  const { settings, store, setup } = h.runtime
+  const restart = vi.spyOn(setup, 'restart').mockImplementation(() => {})
+  vi.spyOn(Setup.prototype, 'checkAccounts').mockResolvedValue()
+  writeFileSync(join(store.config!.dir, 'policy.yaml'), 'rules: [\n')
+  const github = settings.block('source:github')
+  const value = github.value as { enabled: boolean; config: Record<string, unknown> }
+  await expect(settings.save('source:github', { ...value, config: { ...value.config, cli: '/opt/bin/gh-other' } }, github.revision, 'panel'))
+    .rejects.toThrow(/does not load.*policy\.yaml/s)
+  expect(settings.block('source:github')).toEqual(github)
+  expect(() => h!.runtime.checkSetup()).toThrow(/does not load.*policy\.yaml/s)
+  expect(restart).not.toHaveBeenCalled()
+  // A save that applies live reads no other file.
+  expect(await settings.save('source:github', { ...value, config: { ...value.config, pollSeconds: 90 } }, github.revision, 'panel'))
+    .toMatchObject({ saved: true, restarting: false })
+})
+
+it('leaves the shims of the commands the settings block, however saves of them overlap', async () => {
+  h = await startRuntime()
+  const { settings, store, machine } = h.runtime
+  const shims = () => readdirSync(join(machine.stateDir, 'worker-bin')).filter(name => name !== 'gh' && name !== 'lark-cli').sort()
+  for (let round = 0; round < 15; round++) {
+    const { executor } = store.settings(), revision = store.blockRevision('executor')
+    const saves = await Promise.allSettled(['a', 'b', 'c'].map(name =>
+      settings.save('executor', { ...executor, blockedCommands: [`${name}-${round}`] }, revision, 'panel')))
+    expect(saves.map(save => save.status).sort()).toEqual(['fulfilled', 'rejected', 'rejected'])
+    for (const save of saves) if (save.status === 'rejected') expect(save.reason).toBeInstanceOf(SettingsConflict)
+    expect(shims()).toEqual(store.settings().executor.blockedCommands)
+  }
 })
