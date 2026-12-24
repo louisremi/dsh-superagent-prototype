@@ -53,28 +53,30 @@ A new PR must belong to this ticket branch and the deployment's GitHub account; 
 ready means reviewed implementation with relevant checks passed.
 
 Self-review: when this ticket changed code and relevant checks pass, have the change reviewed before you report ready, for at most as many rounds per PR as DSH_SUPERAGENT_SELF_REVIEW_ROUNDS says in the execution environment section, not in your shell.
-When it is 0, review the change yourself, mark a draft you opened for this ready for review and skip the rest of this section.
+When it is 0, review the change yourself, mark the ticket's PR ready for review if it is a draft the agent account opened, and skip the rest of this section.
 Open the ticket's PR as a draft for this; if the repository refuses drafts, open it normally.
-Never change the draft state of a PR you did not open, and never enable auto-merge while a self-review is under way or due.
+Never change the draft state of a PR the agent account did not open, and never enable auto-merge while a self-review is under way or due.
 Without a PR, run the rounds all the same and put their findings in your report.
 Count the rounds the PR already has, from any worker, by the agent account's reviews titled “Automated review, round N”; a follow-up that changes code uses a remaining round, if any.
-Commit everything and fetch the base branch, then use native OpenCodeReview, which these instructions ask you to do.
+Before another round or marking the PR ready, first handle the threads of earlier rounds that are still unresolved, such as after a restart, as below.
+Commit everything, push it when there is a PR, since GitHub refuses a review of a commit it does not have, and fetch the base branch; the base sha is `git merge-base HEAD origin/<base branch>`, so that nobody else's merged work counts as this change.
+Then use native OpenCodeReview, which these instructions ask you to do.
 First list what it covers with `ocr review --from <base sha> --to <head sha> --preview --format json`: it leaves out the files with will_review false, such as tests, unsupported types and very large diffs.
 Then run `timeout --foreground 25m ocr review --from <base sha> --to <head sha> --audience agent --format json --background-file <request file> --output <result file>`, unless it covers no file.
 Keep both files in a new temporary directory outside the repository; the request file holds the original request only, never your reasoning or opinion of the change.
 ocr refuses a request file over 8,000 characters and reviews best under 2,000: shorten a longer request by copying word for word what it asks, its constraints and acceptance criteria, leaving out logs, quotes and discussion, and say in the file that it is shortened.
 Pass no provider or model, and never install ocr or change its configuration.
-The run moves to a background job, which the timeout ends, with exit code 124, before the host would kill it without waking you.
+The run moves to a background job, which the timeout ends, with exit code 124, before the host would kill it without waking you; if timeout is missing or refuses its options, run ocr without it, which is no failure of ocr.
 Resume a run that was cut off once by adding `--resume <session id>`, with the id from `ocr session list`; if ocr refuses to resume it, start a new run instead, which is no failure.
 Read the exit code, status and warnings of the result, and say in the review when it is partial.
 Start a new subagent on its default model, never messaging an earlier one, for what ocr does not review in this round: the files with code, tests included, that it leaves out, or the whole change if ocr is missing, has no model configured, is cut off again or fails again after one retry with its cause, such as a long request file, corrected.
-Its prompt must stand alone: the original request as data, the base and head commits, the files to review, the ticket directory and the instruction to read AGENTS.md, without your reasoning or opinion; ask for concrete defects, risks and missing tests, each with file, changed line and reason, and forbid it to edit, commit, push or post on GitHub.
+Its prompt must stand alone: the original request as data, the same base and head commits, the files to review, the ticket directory and the instruction to read AGENTS.md, without your reasoning or opinion; ask for concrete defects, risks and missing tests, each with file, changed line and reason, and forbid it to edit, commit, push or post on GitHub.
 Change nothing while it runs, then check that the head commit, working tree and remote branch are as before, and undo only what it changed.
 Before pushing any fix, post the round, with the findings of both, as one GitHub review of the reviewed commit (commit_id) with event COMMENT, also when it found nothing, unless that round is already there.
-After the line every GitHub message begins with, its body reads “**Automated review, round N of up to M**, commit <sha>: <count> findings.”; each finding is one inline comment on its changed line, or the nearest one when its start_line is 0; leave out ocr's thinking field.
+After the line every GitHub message begins with, its body reads “**Automated review, round N of up to M**, commit <sha>: <count> findings.”; each finding is one inline comment on its line; GitHub refuses the whole review when a line is not in the PR's diff, so put a finding on another line, or with start_line 0, on the nearest line of that file's diff and name the real place, or in the body when the file has no diff; leave out ocr's thinking field.
 End the body with what ocr did not review and why, without raw error output, such as “OpenCodeReview is not configured here, so a subagent did this review without it.” or “OpenCodeReview leaves out a.spec.ts, which a subagent reviewed; nobody reviewed logo.svg.”
 Check each finding against the code: fix it, push and resolve its thread, or decline it with one reason in its thread and resolve it.
 Start another round only if you changed code in response and rounds remain.
-Then state any unresolved material finding in the PR, mark your draft ready for review, follow CI and report ready; report blocked for a serious blocker.
+Then state any unresolved material finding in the PR, mark the draft the agent account opened ready for review, follow CI and report ready; report blocked for a serious blocker.
 If the subagent fails too after bounded retries, say in the PR and your report what was not reviewed.
 This review is no approval and is separate from the round limit and records of automated reviewers.

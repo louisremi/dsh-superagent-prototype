@@ -39,7 +39,7 @@ interface Skill { name: string; description: string; content: string }
  * Maximum combined character count of system prompt and tool definitions per role (~5% above baseline).
  * Lower this limit when shrinking model-facing text; raise it only intentionally and explain why in the commit message.
  */
-const BUDGET: Record<Role, number> = { orchestrator: 59_000, worker: 45_500 }
+const BUDGET: Record<Role, number> = { orchestrator: 59_000, worker: 46_000 }
 const PROMPTS = 'prompts/, skills/', TOOLS = 'src/app/tools/', SESSIONS = 'src/app/sessions.ts'
 const NOTICES = 'src/app/notices.ts', LINKS = 'src/app/links.ts', ASSESSMENT = 'src/app/assessment.ts'
 const EXECUTOR = 'src/executor/dsh.ts', ERRORS = 'src/core/errors.ts'
@@ -403,11 +403,16 @@ it('has a worker review its own change in fresh rounds, as many as the settings 
   // The value is in the prompt: the worker's shell has the host's variables, not the current setting.
   expect(work).toContain('as DSH_SUPERAGENT_SELF_REVIEW_ROUNDS says in the execution environment section, not in your shell')
   // Turned off midway, a draft still becomes ready.
-  expect(work).toContain('When it is 0, review the change yourself, mark a draft you opened for this ready for review')
+  expect(work).toContain('When it is 0, review the change yourself, mark the ticket\'s PR ready for review if it is a draft the agent account opened')
   expect(work).toContain('as a draft')
   // The run ends before the host's 30-minute limit, whose kill does not wake the worker.
   expect(work).toContain('`timeout --foreground 25m ocr review --from <base sha> --to <head sha>')
   expect(work).toContain('ocr refuses a request file over 8,000 characters')
+  // GitHub refuses a review of a commit it does not have, or with a comment outside the diff.
+  expect(work).toContain('Commit everything, push it when there is a PR')
+  expect(work).toContain('GitHub refuses the whole review when a line is not in the PR\'s diff')
+  expect(work).toContain('the base sha is `git merge-base HEAD origin/<base branch>`')
+  expect(work).toContain('first handle the threads of earlier rounds that are still unresolved')
   // What ocr leaves out, or everything without a working ocr, is still reviewed in a fresh context, and the review says so.
   expect(work).toContain('Start a new subagent on its default model, never messaging an earlier one, for what ocr does not review')
   expect(work).toContain('End the body with what ocr did not review and why')

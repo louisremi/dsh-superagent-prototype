@@ -91,9 +91,9 @@ Before it reports `ready`, an Executor that changed code has the change reviewed
 5. It checks each finding, then fixes it and resolves the thread, or declines it with a reason there.
 6. Another round starts only when code changed in response. Then the Executor marks the pull request ready for review, follows CI and reports `ready`.
 
-The posted reviews are the record of the rounds, so a restarted or follow-up Executor continues the count. The GitHub Source ignores what the agent account posts, so these reviews start no Ticket and wake no Executor; people's replies in their threads arrive as usual.
+The posted reviews are the record of the rounds, so a restarted or follow-up Executor continues the count, after handling the threads an earlier round left unresolved. The GitHub Source ignores what the agent account posts, so these reviews start no Ticket and wake no Executor; people's replies in their threads arrive as usual.
 
-`ocr review` runs as a background job. A job killed at the 30-minute limit above does not wake the Executor, so the prompt gives each run 25 minutes: it then ends by itself, which wakes the Executor, and is resumed once.
+`ocr review` runs as a background job. A job killed at the 30-minute limit above does not wake the Executor, so the prompt gives each run 25 minutes: it then ends by itself, which wakes the Executor, and is resumed once. This needs GNU `timeout`; without it, a run has no limit of its own, and one the host kills leaves the Ticket waiting.
 
 Turning the review off while a Ticket is under way still lets the Executor mark its draft ready for review.
 
