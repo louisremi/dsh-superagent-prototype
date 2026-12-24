@@ -79,7 +79,7 @@ function workerJobWait(execution?: { name: string; arguments: unknown }): string
 /**
  * Creates and decorates orchestrator and worker DSH `Agent` sessions with role models, system prompt sections from `Prompts`, runtime skills, and restricted tool sets.
  * `Runtime`, `DshExecutor`, `MasterAssessor`, `Settings`, and management routes/tools use it to ensure sessions, deliver deduplicated messages via `AgentDelivery`, and process ordered `relay` and `notice` effects.
- * Feeds session events into `RetryHealth` to report model budget waits on the `models` `HealthEntry`, and durably records which prompt revisions each session has worked under in `Store` (`KV.sessions.prompts`) to authorize prompt version reads.
+ * Feeds session events into `RetryHealth` to report model budget waits on the `models` `HealthEntry`.
  */
 export class Sessions {
   private readonly agentDelivery: AgentDelivery
@@ -182,14 +182,6 @@ export class Sessions {
       !binding.subagent && binding.skills !== undefined && this.ctx.agents.get(agent.id as SessionId)
         ? [{ sessionId: agent.id, revision: binding.skills.revision }] : [])
     return { revision: prompts.current().revision, sessions, notificationPending: effects.pending('notice', 'prompts') }
-  }
-  /** Returns the current prompt version. */
-  promptVersion(_sessionId: string): PromptVersion {
-    return this.host.prompts.current()
-  }
-  /** Whether a Session is authorized to read `revision` (the current prompt revision). */
-  mayRead(_sessionId: string, revision: number): boolean {
-    return revision === this.host.prompts.current().revision
   }
   /** Returns a tool registrar for `agent` that renders tool output as JSON text and attaches `output.image` as an image when present. */
   private registerTool(agent: Agent, binding: SessionBinding): RegisterTool {

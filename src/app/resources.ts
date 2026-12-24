@@ -14,7 +14,7 @@ import { transcriptEntry } from './context.ts'
 import { builtInParts, defaultPrompts } from './prompts.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Commands } from '../infra/commands.ts'
-import type { PromptVersion, Prompts } from './prompts.ts'
+import type { Prompts } from './prompts.ts'
 import type { Sessions } from './sessions.ts'
 import type { Settings } from './settings.ts'
 import { KV } from '../kv.ts'
@@ -45,8 +45,9 @@ export const RESOURCES: readonly { name: string; holds: string; executor?: true 
     + 'instances summarized' },
   { name: 'settings/<block>', holds: 'one settings block whole, as orchestrator_settings_save takes it: policy, eval, executor, pause or '
     + 'source:<id>' },
-  { name: 'prompts', holds: 'the prompt revision each Session reads, the skills, and the saved versions' },
-  { name: 'prompts/<revision>', holds: 'one prompt version by number, or current, the one the Session works under', executor: true },
+  { name: 'prompts', holds: 'the current prompt revision, the one each Session reads, and the skills' },
+  { name: 'prompts/current', holds: 'the prompt configuration every Session works under; read on with the resource its first page names, '
+    + 'or from offset 0 again once a save replaced it', executor: true },
   { name: 'prompts/defaults', holds: 'the built-in prompt configuration, and the built-in parts by the key an override names' },
   { name: 'prompt-preview/<id>', holds: 'a composed prompt that orchestrator_prompts_save previewed' },
   { name: 'models', holds: 'model providers, the DSH default and each role\'s model' },
@@ -64,9 +65,6 @@ export interface ResourceHost {
   readonly commands: Commands
   readonly masterId: string
   readonly context: Context
-  promptVersion(sessionId: string): PromptVersion
-  /** Whether a Session may read `revision` (the revision it currently runs under or any revision it ran under previously). */
-  mayRead(sessionId: string, revision: number): boolean
   feishuPageSize(): number
   sourceLink(trigger: Trigger, signal?: AbortSignal): Promise<{ source_url?: string; source_url_read?: string }>
 }
@@ -160,7 +158,7 @@ const ROUTES: readonly Route[] = [
     const host = main(read), current = host.prompts.current(), status = host.sessions.status()
     const skills = host.prompts.skills(current.config).map(([name]) => name)
     // The built-in parts whose text changed since the team overrode them, and those this version no longer has, which the
-    // panel shows and the next save drops.
+    // panel shows and no prompt uses.
     const changes = host.prompts.defaultChanged(current.config)
     const changed = changes.filter(item => !item.removed).map(item => item.part)
     const removed = changes.filter(item => item.removed).map(item => item.part)
@@ -171,15 +169,19 @@ const ROUTES: readonly Route[] = [
         team: Object.keys(current.config.skills).map(name => `dsh-superagent-${name}`) } }
   }],
   ['prompts/', read => {
-    const { host, resource, rest, sessionId, ticketId } = read
-    const prompts = host.prompts
-    const bound = host.promptVersion(sessionId)
-    const parts = () => Object.fromEntries(Object.entries(builtInParts()).map(([key, part]) => [key, part.text]))
-    const current = prompts.current()
-    const version = rest === 'current' ? bound : rest === 'defaults' && !ticketId ? { revision: 0, config: defaultPrompts(), parts: parts() }
-      : /^\d+$/.test(rest) && Number(rest) === current.revision ? current : undefined
-    if (!version || (ticketId && !host.mayRead(sessionId, version.revision))) throw new Error('Unknown or inaccessible prompt version')
-    return text({ ...read, resource: rest === 'current' ? `prompts/${version.revision}` : resource }, JSON.stringify(version))
+    const { host, rest, offset, sessionId, ticketId } = read
+    if (rest === 'defaults' && !ticketId) {
+      const parts = Object.fromEntries(Object.entries(builtInParts()).map(([key, part]) => [key, part.text]))
+      return text(read, JSON.stringify({ revision: 0, config: defaultPrompts(), parts }))
+    }
+    if (rest !== 'current' && !/^\d+$/.test(rest)) throw new Error('Unknown or inaccessible prompt version')
+    // Only the current prompts are kept, so a read a save interrupts starts again: its next page would be of another text.
+    const version = host.prompts.current(), begun = `${sessionId}:prompts/current`
+    if (rest === 'current' && offset === 0) host.pages.set(begun, String(version.revision))
+    if (Number(rest === 'current' ? host.pages.get(begun) : rest) !== version.revision) {
+      throw new Error('Unknown or inaccessible prompt version: only the current prompts can be read; read prompts/current from offset 0')
+    }
+    return text({ ...read, resource: `prompts/${version.revision}` }, JSON.stringify(version))
   }],
   ['prompt-preview/', read => {
     const body = main(read).pages.get(`${read.sessionId}:${read.resource}`)

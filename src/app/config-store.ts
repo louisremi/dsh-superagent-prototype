@@ -15,7 +15,7 @@ import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, SettingsSch
 import { feishuKind } from '../sources/feishu.ts'
 import { githubKind } from '../sources/github.ts'
 import type { SourceKind } from '../sources/kind.ts'
-import { PromptConfigSchema, SKILL_NAME, TEAM_SECTIONS, builtInPart, type PromptConfig } from './prompts.ts'
+import { PromptConfigSchema, SKILL_NAME, TEAM_SECTIONS, builtInPart, missingPlaceholders, type PromptConfig } from './prompts.ts'
 
 /** Why configuration writes are disabled, or `null` when writable. */
 export type ReadOnlyReason = 'configured' | 'unwritable'
@@ -416,12 +416,7 @@ function readPrompts(dir: string): PromptConfig {
   for (const file of listFiles(overridesOf(dir), MARKDOWN_FILE, true)) {
     const partKey = file.slice(0, -3), path = join(overridesOf(dir), file)
     const parsed = parseOverrideMarkdown(readFileSync(path, 'utf8'), path)
-    const part = builtInPart(partKey)
-    if (part) {
-      if (!parsed.text.trim()) throw new Error(`Invalid prompt override (${path}): part "${partKey}" cannot be empty`)
-      const missing = (part.placeholders ?? []).filter(placeholder => !parsed.text.includes(placeholder))
-      if (missing.length) throw new Error(`Invalid prompt override (${path}): part "${partKey}" must keep ${missing.join(', ')}`)
-    }
+    if (builtInPart(partKey) && !parsed.text.trim()) throw new Error(`Invalid prompt override (${path}): part "${partKey}" cannot be empty`)
     overrides[partKey] = parsed
   }
   const section = (name: typeof TEAM_SECTIONS[number]) => readMarkdown(join(promptsDir, `${name}.md`))
@@ -642,6 +637,16 @@ export class ConfigStore {
   /** Override files that name no built-in part, misspelled or of a part an earlier version had, which no prompt uses. */
   unusedOverrides(): string[] {
     return Object.keys(this.currentPrompts.overrides ?? {}).filter(part => !builtInPart(part)).sort()
+  }
+  /**
+   * Overrides that lack placeholders of their template, which only a save refuses: a later version may add a placeholder,
+   * and refusing to start over one would take the panel down with it.
+   */
+  incompleteOverrides(): { part: string; missing: string[] }[] {
+    return Object.entries(this.currentPrompts.overrides ?? {}).flatMap(([name, { text }]) => {
+      const part = builtInPart(name), missing = part ? missingPlaceholders(part, text) : []
+      return missing.length ? [{ part: name, missing }] : []
+    })
   }
   /** Refuse to write over files edited since they were loaded: only a restart reads such an edit, which the save would undo. */
   private refuseOverEdits(part: ConfigPart): void {

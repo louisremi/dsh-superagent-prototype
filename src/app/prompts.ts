@@ -74,6 +74,8 @@ export const builtInPart = (part: string): BuiltInPart | undefined =>
 /** The text of a built-in part: the team's override, else the built-in one. */
 const builtIn = (config: PromptConfig, part: PartKey): string =>
   (config.overrides && Object.hasOwn(config.overrides, part) ? config.overrides[part]!.text : undefined) ?? builtInParts()[part].text
+/** The placeholders of the template `part` that an override's `text` lacks. */
+export const missingPlaceholders = (part: BuiltInPart, text: string): string[] => (part.placeholders ?? []).filter(placeholder => !text.includes(placeholder))
 /** Fill a template's placeholders in one pass, so text filled in is not read for placeholders again. */
 const fill = (template: string, values: Record<string, string>): string =>
   template.replace(/\{(\w+)\}/g, (match, name: string) => Object.hasOwn(values, name) ? values[name]! : match)
@@ -134,7 +136,7 @@ export function validatePrompts(value: unknown, saved: NonNullable<PromptConfig[
     if (!part && Object.hasOwn(saved, name)) return [[name, saved[name]!] as const]
     if (!part) throw new UserError('unknownPromptPart', { part: name })
     if (!override.text.trim()) throw new UserError('promptPartEmpty', { part: name })
-    const missing = (part.placeholders ?? []).filter(placeholder => !override.text.includes(placeholder))
+    const missing = missingPlaceholders(part, override.text)
     if (missing.length) throw new UserError('promptPlaceholders', { part: name, placeholders: missing.join(', ') })
     const base = override.base ?? (Object.hasOwn(saved, name) ? saved[name]!.base : undefined) ?? builtInBase(part.text)
     return override.text === part.text ? [] : [[name, { text: override.text, base }] as const]

@@ -127,10 +127,11 @@ describe('ConfigStore and loadConfigDir', () => {
     expect(() => loadConfigDir(valid)).toThrow(/Invalid eval\.yaml/)
     writeFileSync(join(valid, 'eval.yaml'), 'mode: observe\n')
 
-    // Override dropping required template placeholder fails closed.
+    // An override without a placeholder of its template loads, since a later version may add one, and is named.
     mkdirSync(join(valid, 'prompts', 'overrides', 'runtime'), { recursive: true })
     writeFileSync(join(valid, 'prompts', 'overrides', 'runtime', 'policy.md'), 'No placeholders here.\n')
-    expect(() => loadConfigDir(valid)).toThrow(/must keep \{version\}, \{mode\}, \{rules\}/)
+    expect(loadConfigDir(valid).prompts.overrides).toEqual({ 'runtime/policy': { text: 'No placeholders here.' } })
+    expect(new ConfigStore(valid).incompleteOverrides()).toEqual([{ part: 'runtime/policy', missing: ['{version}', '{mode}', '{rules}'] }])
   })
 
   it('writes individual settings blocks and prompt changes atomically and removes deleted skills and overrides', () => {

@@ -449,6 +449,17 @@ describe('seeding beside existing files', () => {
   })
 })
 
+it('exports an override that lacks a placeholder its template requires by now', () => {
+  const dir = tempDir(), db = join(dir, 'orchestrator.sqlite'), configDir = join(dir, 'config')
+  const store = new Store(db)
+  store.set(KV.prompts.version(1), { revision: 1, previousRevision: null, savedAt: '', source: 'panel',
+    config: { ...defaultPrompts(), overrides: { 'runtime/policy': { text: 'Rules: {rules}', base: 'b' } } } })
+  store.set(KV.prompts.revision, 1)
+  store.close()
+  exportFromDatabase(db, configDir)
+  expect(loadConfigDir(configDir).prompts.overrides).toEqual({ 'runtime/policy': { text: 'Rules: {rules}', base: 'b' } })
+})
+
 it('replaces the config files of an earlier export when forced, and names those it removed', () => {
   const dir = tempDir(), db = join(dir, 'orchestrator.sqlite'), configDir = join(dir, 'config')
   const save = (revision: number, sources: Record<string, unknown>, prompts: Partial<ReturnType<typeof defaultPrompts>>) => {

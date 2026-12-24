@@ -1,4 +1,4 @@
-import { Context } from '@deepseek-ai/cordis'
+import { Context, LoggerService } from '@deepseek-ai/cordis'
 import { bindScopeParent } from '@deepseek-ai/dsh-scope'
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -1063,7 +1063,7 @@ it('lets a worker read the current prompt version, updates skills live on save, 
   const { sessionId } = await acceptedTicket()
   const save = () => { const { config, revision } = runtime.prompts.current(); return runtime.prompts.save({ ...config, delivery: `${config.delivery}.` }, revision, 'panel').revision }
   const request = () => sections.get(sessionId)!.text({ signal: new AbortController().signal })
-  const read = (resource: string) => runTool(sessionId, 'orchestrator_read', { resource })
+  const read = (resource: string, page: { offset?: number; limit?: number } = {}) => runTool(sessionId, 'orchestrator_read', { resource, ...page })
   const first = save(), second = save()
   request()
   await expect(read(`prompts/${first}`)).rejects.toThrow('inaccessible prompt version')
@@ -1072,10 +1072,33 @@ it('lets a worker read the current prompt version, updates skills live on save, 
   request()
   expect(await read('prompts/current')).toMatchObject({ resource: `prompts/${third}` })
   expect(runtime.sessions.status().sessions).toContainEqual({ sessionId, revision: third })
+  // A read that a save interrupts starts again, by either name, and never joins two versions.
+  const begun = await read('prompts/current', { limit: 50 })
+  expect(begun).toMatchObject({ resource: `prompts/${third}`, next_offset: 50 })
+  expect(await read('prompts/current', { offset: 50, limit: 50 })).toMatchObject({ resource: `prompts/${third}`, offset: 50 })
+  const fourth = save()
+  for (const name of [`prompts/${third}`, 'prompts/current']) {
+    await expect(read(name, { offset: 50 }), name).rejects.toThrow('read prompts/current from offset 0')
+  }
+  expect(await read('prompts/current', { limit: 50 })).toMatchObject({ resource: `prompts/${fourth}` })
+  expect(await read(`prompts/${fourth}`, { offset: 50, limit: 50 })).toMatchObject({ offset: 50 })
   const savedDelivery = runtime.prompts.current().config.delivery
   const next = await restart()
   await next.ready
   expect(next.prompts.current().config.delivery).toBe(savedDelivery)
+})
+
+it('starts with prompt overrides that name no part or lack a placeholder, and logs each file', async () => {
+  const overrides = join(directory, 'config', 'prompts', 'overrides'), warn = vi.spyOn(LoggerService.prototype, 'warn')
+  mkdirSync(join(overrides, 'runtime'), { recursive: true })
+  writeFileSync(join(overrides, 'runtime', 'wroker.md'), 'Misspelled.')
+  writeFileSync(join(overrides, 'runtime', 'policy.md'), 'Our rules, {version} {mode}.')
+  const next = await restart()
+  await next.ready
+  expect(next.configured()).toBe(true)
+  const logged = warn.mock.calls.map(([text, ...values]) => [String(text).split(' ').slice(0, 3).join(' '), ...values])
+  expect(logged).toEqual([['dsh-superagent does not', join(overrides, 'runtime', 'wroker.md')],
+    ['The prompt override', join(overrides, 'runtime', 'policy.md'), '{rules}']])
 })
 
 it('passes team text with template braces to every Session literally, without reading them as prompt variables', async () => {

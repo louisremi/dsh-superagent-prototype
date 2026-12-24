@@ -115,7 +115,7 @@ it('adds, copies, renames, disables and deletes rules in Policy without touching
   expect(server.requests.filter(request => request.method === 'PUT').map(request => request.path)).toEqual(['settings/policy'])
 })
 
-it('shows the current Policy version once, explains what makes it up, and navigates to Eval settings from a Mandate\'s version', async () => {
+it('shows the current Policy version once, explains what makes it up, and says on a Ticket whether its version is the current one', async () => {
   await mount()
   await click(zh['tab.eval'])
   await click(find(zh['tab.settings'], '.dt-status-head button'))
@@ -125,11 +125,18 @@ it('shows the current Policy version once, explains what makes it up, and naviga
   expect(all('.dt-tag').filter(tag => tag.textContent === '计入策略版本')).toHaveLength(0)
   await click(tab(zh['tab.execution']))
   await click('修复回归')
-  await click('abcdef12')
-  expect(tab(zh['tab.settings']).getAttribute('aria-selected')).toBe('true')
-  expect(document.querySelector('.dt-settings-link[aria-current="page"]')?.textContent).toBe(zh['term.eval'])
-  await settle()
-  expect(all('.dt-lv')[0]!.textContent).toBe('策略版本 abcdef12')
+  const version = () => all('.dt-kv > div').find(row => row.textContent!.startsWith(zh.policyVersion))!
+  expect(version().textContent).toBe(`策略版本abcdef12${zh.mandatePolicyCurrent}`)
+  // No link: only the current Policy is kept, and it may not be the one the Ticket was accepted under.
+  expect(version().querySelector('button')).toBeNull()
+})
+
+it('says on a Ticket that its Policy version is not the current one', async () => {
+  server.ticketDetails.t1 = { ...server.ticketDetails.t1!, policyCurrent: false }
+  await mount()
+  await click(tab(zh['tab.execution']))
+  await click('修复回归')
+  expect(all('.dt-kv > div').find(row => row.textContent!.startsWith(zh.policyVersion))!.textContent).toBe(`策略版本abcdef12${zh.mandatePolicyOther}`)
 })
 
 it('sets the Feishu admission table per receiving scope, offering only the cells a scope can receive, and warns when anyone may originate work', async () => {

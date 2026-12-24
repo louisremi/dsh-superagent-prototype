@@ -205,6 +205,20 @@ describe('overrides of built-in parts', () => {
       expect(prompts.compose(saved.config, 'orchestrator')).toBe(prompts.compose({ ...defaultPrompts(), communication: 'Ours.', overrides: {} }, 'orchestrator'))
     })
   })
+  it('composes a loaded override that lacks a placeholder, and refuses to save it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prompt-incomplete-')), configDir = join(dir, 'config')
+    const { paused: _paused, ...baseSettings } = SettingsSchema.parse({ sources: { github: { enabled: true, config: {} } } })
+    try {
+      writeConfigDir(configDir, baseSettings, { ...defaultPrompts(), overrides: { 'runtime/policy': { text: 'Our rules:\n{rules}', base: 'b' } } })
+      const store = new Store(join(dir, 'db'), () => {}, new ConfigStore(configDir))
+      try {
+        const prompts = promptsOf(store), { config } = prompts.current()
+        expect(prompts.compose(config, 'orchestrator')).toContain('Our rules:\n')
+        expect(() => prompts.save({ ...config, communication: 'Ours.' }, 0, 'panel'))
+          .toThrow(new UserError('promptPlaceholders', { part: 'runtime/policy', placeholders: '{version}, {mode}' }))
+      } finally { store.close() }
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
   it('keeps the file of an override that names no built-in part over saves, unused, until a save leaves it out', () => {
     const dir = mkdtempSync(join(tmpdir(), 'prompt-unknown-'))
     const configDir = join(dir, 'config'), overrides = join(configDir, 'prompts', 'overrides')

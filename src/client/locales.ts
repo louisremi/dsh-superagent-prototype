@@ -355,6 +355,8 @@ const TEXT = {
   deliveredInputs: ['已送达的输入 · {count}', 'Delivered Inputs · {count}'],
   endedAtShort: ['{time} {outcome}', '{time} {outcome}'],
   legacyAssignment: ['原始说明', 'Original brief'],
+  mandatePolicyCurrent: ['当前版本', 'The current version'],
+  mandatePolicyOther: ['不是当前版本', 'Not the current version'],
   legacyScopeShort: ['未记录（旧版导入）', 'Not recorded (legacy import)'],
   retry: ['重试', 'Retry'],
   failedPrefix: ['失败：', 'Failed: '],

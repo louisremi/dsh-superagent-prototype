@@ -411,6 +411,15 @@ describe('a worker whose work runs in the background', () => {
     const page = await h.api('GET', `tickets/${one.ticket.id}`)
     expect((page.body as { assignments: Record<string, unknown>[] }).assignments[0]).not.toHaveProperty('turnEndedAt')
   })
+  it('tells on a Ticket\'s page whether the Policy is still the one it was accepted under', async () => {
+    const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
+    const current = async () => ((await h.api('GET', `tickets/${one.ticket.id}`)).body as { policyCurrent: boolean }).policyCurrent
+    expect(await current()).toBe(true)
+    const { settings, store } = h.runtime, { policy } = store.settings()
+    const copy = { id: 'copy-2', name: 'Copy', enabled: true, instruction: 'Fix typos.' }
+    await settings.save('policy', { ...policy, rules: [...policy.rules, copy] }, store.blockRevision('policy'), 'panel')
+    expect(await current()).toBe(false)
+  })
   it('keeps a ticket open at a merge while its worker does in the background a message it acknowledged', async () => {
     const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
     const ticket = () => h.runtime.store.tickets.get(one.ticket.id)!

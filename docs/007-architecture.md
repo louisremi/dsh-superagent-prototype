@@ -224,11 +224,11 @@ A Policy-version change calculates `policyEffects`, records which Tickets were n
 
 ### Prompts
 
-`Prompts` (`src/app/prompts.ts`) stores configurations as `Versions`. `current`, `version` and `history` read them; `validate`, `preview` and `save(value, baseRevision, source)` check and save them. `compose` and `skills` build Session text.
+`Prompts` (`src/app/prompts.ts`) holds the one configuration of the config folder, through `ConfigStore`. `current` reads it with its revision; `validate`, `preview` and `save(value, baseRevision, source)` check and save it. `compose` and `skills` build Session text.
 
-`builtInParts` lists override keys, roles, default text and required template placeholders. Each override stores team `text` and a `base`: the `builtInBase` key of its original default. Saves preserve that default under `KV.prompts.builtIn`. `defaultChanged` then reports changed defaults, their old text when available, and removed parts.
+`builtInParts` lists override keys, roles, default text and required template placeholders. Each override stores team `text` and a `base`: the `builtInBase` key of its original default. `defaultChanged` reports the overrides whose default changed since, and those of removed parts.
 
-Validation inherits an omitted base from the saved override, drops removed parts already present in saved data, and rejects blank text or other unknown keys. This allows the save tool to round-trip a configuration it read. `environmentSection` and `policySection` substitute template values once, using own keys only. Configurations without overrides use defaults.
+Validation inherits an omitted base from the saved override, keeps removed parts already present in saved data as they are, and rejects blank text, missing placeholders and other unknown keys. Loading the folder accepts an override that lacks a placeholder, which `ConfigStore.incompleteOverrides` lists for the startup log. This allows the save tool to round-trip a configuration it read. `environmentSection` and `policySection` substitute template values once, using own keys only. Configurations without overrides use defaults.
 
 ### Sessions
 
@@ -236,9 +236,9 @@ Validation inherits an omitted base from the saved override, drops removed parts
 
 `prompt` delivers once per request id. `relay` and `notify` enqueue main-Session messages handled by the `relay` and `notice` effects. `src/app/notices.ts` defines their content; `delivery` checks whether a message arrived.
 
-Each model request binds the Session to the current prompt revision. The revisions it used are stored durably: `promptVersion` identifies the active one and `mayRead` restricts which versions a worker can inspect. Registrations are tracked in one map per agent.
+Each model request binds the Session to the current prompt revision. Registrations are tracked in one map per agent.
 
-`status` and `promptVersion` serve prompt pages. Saves go through `Prompts.save` and notify the main Session. `modelRetry` exposes model-budget retry state.
+`status` serves the `prompts` page, with the revision each Session works under. Saves go through `Prompts.save` and notify the main Session. `modelRetry` exposes model-budget retry state.
 
 ### Glue
 
@@ -562,7 +562,7 @@ Ticket cards use the closed `TICKET_STATES` set from `src/app/cards.ts`: an open
 | `ticket/<id>` | Related ids, source-batch Triggers, Threads, and first pages of Assignments and Inputs |
 | Ticket subresources | `/assignments`, `/inputs`, `/assignment`, `/result`, `/report/<assignment id>`, `/transcript`, `/message/<n>`, `/input/<id>` |
 | `settings`, `settings/<block>` | Revisions and summaries, or a complete block ready to save |
-| `prompts`, `prompts/<revision>`, `prompts/current`, `prompts/defaults`, `prompt-preview/<id>` | Prompt configurations and composed text |
+| `prompts`, `prompts/current`, `prompts/defaults`, `prompt-preview/<id>` | Prompt configurations and composed text. Pages of `prompts/current` name `prompts/<revision>`, which reads until a save replaces it; the read then starts again |
 | `models`, `models/<provider>` | Available models |
 | `feishu/<trigger id>/…`, `github/…` | Original Source records, described in the Source skills |
 
@@ -572,7 +572,7 @@ Source resources include message neighborhoods, `github/pulls/<n>/thread/<commen
 
 An original's messages read in one compact shape, `{id, from, at, text, reply_to?, path?, line?, url?}`, not as GitHub or Feishu records them.
 
-An Executor Session reads only its own Ticket, its Threads, the Triggers that reached it or that its request held, the prompt versions it worked under and the originals, and its pages leave out the ids of what it cannot read, Decisions and other Tickets.
+An Executor Session reads only its own Ticket, its Threads, the Triggers that reached it or that its request held, the current prompts and the originals, and its pages leave out the ids of what it cannot read, Decisions and other Tickets.
 
 Every id a page shows reads through one of these, so a Session walks from one object to the next; hashes nothing reads by, such as an Eval's id or a Policy version, stay off the pages.
 

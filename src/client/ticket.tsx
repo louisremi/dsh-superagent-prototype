@@ -4,7 +4,6 @@ import { ApiError, usePoll, type TicketPageView } from './api.ts'
 import { DisclosureRow, Dot, Icon, Tag, type IconName } from './controls.tsx'
 import { decisionMark, reportDot, ticketMark } from './marks.ts'
 import { usePanel } from './provider.tsx'
-import { settingsRoute } from './route.ts'
 import { Earlier, ThreadLine, automatedRuns } from './rows.tsx'
 import { actorName, localized, readableMarkers, reasonLabel, valueLabel, when } from './text.ts'
 import { ActionLink, ConfirmButton, ExternalLink, Hint, KeyValues, LabelValue, LoadState, MarkdownLite, PageHead, Section, SessionButton,
@@ -67,7 +66,7 @@ function Assignments({ ticket }: { ticket: TicketPageView }) {
 }
 function MandateDetails({ ticket, actor }: { ticket: TicketPageView; actor: string }) {
   const { t, navigate } = usePanel()
-  const { mandate, decision } = ticket
+  const { mandate, decision, policyCurrent } = ticket
   const fact = (item: TicketPageView['basis']['facts'][number]): string => {
     if (item.name === 'legacyAuthority') return valueLabel(t, 'legacy', item.value)
     if (item.name === 'mode' || item.name === 'addressed') return valueLabel(t, item.name, item.value)
@@ -96,8 +95,8 @@ function MandateDetails({ ticket, actor }: { ticket: TicketPageView; actor: stri
           { evidence: direction.evidence })}</Hint>}
     </div>],
   ] : []
-  const version = <button type="button" className="dt-textlink dt-mono" onClick={() => navigate(settingsRoute('eval',
-    { version: mandate.policyVersion }))}>{mandate.policyVersion.slice(0, 8)}</button>
+  const version = <div className="dt-kv-stack"><span className="dt-mono">{mandate.policyVersion.slice(0, 8)}</span>
+    <Hint>{t(policyCurrent ? 'mandatePolicyCurrent' : 'mandatePolicyOther')}</Hint></div>
   return <Section title={t('mandateDetails')} icon="shield">
     <KeyValues rows={[...rows, [t('term.scope'), legacy ? t('legacyScopeShort') : mandate.scope || t('empty')],
       ...facts.map((item): [string, string] => [valueLabel(t, 'basis', item.name), fact(item)]),

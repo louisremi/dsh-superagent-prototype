@@ -122,7 +122,6 @@ export class Runtime extends Service implements SourceHost {
       const link = (trigger: Trigger, signal?: AbortSignal) => sourceLink(links, trigger, signal)
       const environment = (ticket: Ticket) => this.ticketEnvironment(ticket)
       const resources: ResourceHost = { store, pages: new TextCache(4_000_000), prompts, commands, masterId, context: ctx,
-        promptVersion: id => this.sessions.promptVersion(id), mayRead: (id, revision) => this.sessions.mayRead(id, revision),
         feishuPageSize: () => feishuSettings(sources).readPageSize, sourceLink: link }
       const sessions = this.sessions = new Sessions({ context: ctx, store, prompts, effects, health: board.claim('models'), masterId,
         lifetime: this.lifetime,
@@ -209,9 +208,14 @@ export class Runtime extends Service implements SourceHost {
     this.disposers.push(registerHttp(this.ctx, this.httpHost()))
     // Before any work resumes, and also while setup waits, so a later save does not pass for the edit on disk.
     this.settings.applyDiskEdits()
+    const override = (part: string) => join(this.config.dir, 'prompts', 'overrides', `${part}.md`)
     for (const part of this.config.unusedOverrides()) {
       this.ctx.logger.warn('dsh-superagent does not use the prompt override %s: this version has no built-in part of that name; rename or delete the file',
-        join(this.config.dir, 'prompts', 'overrides', `${part}.md`))
+        override(part))
+    }
+    for (const { part, missing } of this.config.incompleteOverrides()) {
+      this.ctx.logger.warn('The prompt override %s lacks %s, so agents are not told what belongs there; add it to the file and restart, or edit the part in the panel',
+        override(part), missing.join(', '))
     }
     await this.ensureDefaultWorkspace()
     if (!await this.setup.run(this.store.settings())) {
