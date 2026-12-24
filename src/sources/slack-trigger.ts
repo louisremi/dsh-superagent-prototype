@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { key, type ChannelRef, type Trigger } from '../core/index.ts'
 import type { SlackBot } from '../deployment.ts'
 import type { SlackRef } from './slack-read.ts'
+import type { SlackConfig } from './slack.ts'
 
 export const SOURCE = 'slack'
 const TS = /^\d+\.\d+$/
@@ -12,11 +13,11 @@ export const SlackFileSchema = z.looseObject({ id: z.string().regex(/^F[A-Z0-9]+
 export type SlackFile = z.infer<typeof SlackFileSchema>
 const files = z.array(SlackFileSchema).catch([]).default([])
 const AttachmentSchema = z.looseObject({ pretext: z.string().nullish(), title: z.string().nullish(), text: z.string().nullish(), fallback: z.string().nullish(),
-  author_name: z.string().nullish(), from_url: z.string().nullish(), is_msg_unfurl: z.boolean().nullish(), is_share: z.boolean().nullish(), files })
+  author_name: z.string().nullish(), from_url: z.string().nullish(), is_msg_unfurl: z.boolean().nullish(), is_share: z.boolean().nullish(), blocks: z.unknown().optional(), files })
 /** A message as events, `conversations.history` and `conversations.replies` all give it. */
 export const SlackMessageSchema = z.looseObject({
   ts: z.string().regex(TS), thread_ts: z.string().regex(TS).optional(), subtype: z.string().optional(), user: z.string().optional(),
-  bot_id: z.string().optional(), text: z.string().nullish(), files, attachments: z.array(AttachmentSchema).catch([]).default([]),
+  bot_id: z.string().optional(), text: z.string().nullish(), blocks: z.unknown().optional(), files, attachments: z.array(AttachmentSchema).catch([]).default([]),
   latest_reply: z.string().optional(), metadata: z.unknown().optional(),
 })
 export type SlackMessage = z.infer<typeof SlackMessageSchema>
@@ -40,10 +41,44 @@ export function slackPermalink(url: string, channelId: string, ts: string, threa
 export const slackChannel = (channelId: string, ts: string, threadTs?: string): ChannelRef => ({ source: SOURCE,
   thread: `${SOURCE}:${slackThreadId(channelId, threadTs ?? ts)}`, address: { channelId, ts, ...threadTs ? { threadTs } : {} } })
 
+/** What the Source receives, by where a message was sent. */
+export function slackScope({ channelId, direct }: Record<string, unknown>, config: SlackConfig) {
+  if (direct === true) return config.directMessages ? { listened: true as const, observed: false, row: 'direct' } : { listened: false as const, reason: 'direct_messages_not_allowed' }
+  const channel = config.channels.find(item => item.channelId === channelId)
+  if (channel) return { listened: true as const, observed: channel.listen === 'all', row: channel.channelId }
+  return config.otherChannels === 'mentions' ? { listened: true as const, observed: false, row: 'other' } : { listened: false as const, reason: 'chat_not_allowed' }
+}
+
+/** Keys of Block Kit objects that hold what a reader sees, in reading order. */
+const BLOCK_KEYS = ['title', 'text', 'fields', 'elements', 'rows', 'accessory', 'blocks', 'alt_text'] as const
+const RICH_LINES: ReadonlySet<string> = new Set(['rich_text_section', 'rich_text_quote', 'rich_text_preformatted'])
+/** The text of Block Kit blocks, in Slack's own markup, a line per block. */
+function blocksText(value: unknown, depth = 0): string {
+  if (typeof value === 'string') return value
+  if (!value || typeof value !== 'object' || depth > 12) return ''
+  if (Array.isArray(value)) return value.map(item => blocksText(item, depth + 1)).filter(Boolean).join('\n')
+  const block = value as Record<string, unknown>
+  if (block.type === 'user' && typeof block.user_id === 'string') return `<@${block.user_id}>`
+  if (block.type === 'channel' && typeof block.channel_id === 'string') return `<#${block.channel_id}>`
+  if (block.type === 'link' && typeof block.url === 'string') return typeof block.text === 'string' ? `<${block.url}|${block.text}>` : `<${block.url}>`
+  if (block.type === 'emoji' && typeof block.name === 'string') return `:${block.name}:`
+  const list = (items: unknown, between: string): string => (Array.isArray(items) ? items as unknown[] : []).map(item => blocksText(item, depth + 1)).filter(Boolean).join(between)
+  return BLOCK_KEYS.map(name => {
+    if (name === 'rows') return (Array.isArray(block.rows) ? block.rows as unknown[] : []).map(row => list(row, ' | ')).filter(Boolean).join('\n')
+    // The pieces of a rich text line are joined as they are; other parts of a block stand apart.
+    if (name === 'elements') return list(block.elements, RICH_LINES.has(String(block.type)) ? '' : '\n')
+    return Array.isArray(block[name]) ? list(block[name], '\n') : blocksText(block[name], depth + 1)
+  }).filter(Boolean).join('\n')
+}
+/** What a message says in Slack's markup: its text or, for a bot that writes only blocks, theirs. */
+const said = (message: SlackMessage): string => message.text || blocksText(message.blocks)
+/** What Slack puts in an attachment's fallback when it holds only blocks. */
+const NO_PREVIEW = '[no preview available]'
+
 const USER = /<@([UW][A-Z0-9]+)(?:\|[^<>]*)?>/g
 /** The people a message mentions, and its sender, whose names its text and view show. */
 export const slackPeople = (message: SlackMessage): string[] =>
-  [...new Set([...message.user ? [message.user] : [], ...[...(message.text ?? '').matchAll(USER)].map(match => match[1]!)])]
+  [...new Set([...message.user ? [message.user] : [], ...[...said(message).matchAll(USER)].map(match => match[1]!)])]
 /** Replaces Slack's `<…>` markup by what a reader sees, and its three escaped characters. */
 function readable(text: string, names: ReadonlyMap<string, string>): string {
   return text.replace(/<([^<>]+)>/g, (_whole, inner: string) => {
@@ -56,8 +91,10 @@ function readable(text: string, names: ReadonlyMap<string, string>): string {
   }).replace(/&(lt|gt|amp);/g, (_whole, name: 'lt' | 'gt' | 'amp') => ({ lt: '<', gt: '>', amp: '&' })[name])
 }
 const fileLine = ({ id, name, mimetype }: SlackFile): string => {
+  // A file shared from another organization comes without its type; reading it as an image finds out.
+  if (!mimetype) return `![Shared file of unknown type](${id})`
   const title = (name ?? '').replace(/[[\]\r\n]/g, ' ').trim()
-  return mimetype?.startsWith('image/') ? `![${title || 'Image'}](${id})` : `[Media: ${title ? `${title} ` : ''}${id}]`
+  return mimetype.startsWith('image/') ? `![${title || 'Image'}](${id})` : `[Media: ${title ? `${title} ` : ''}${id}]`
 }
 /** The files a message carries, those of a message it forwards too. */
 export const slackFiles = (message: SlackMessage): SlackFile[] => [...message.files, ...message.attachments.flatMap(attachment => attachment.files)]
@@ -67,10 +104,11 @@ export const slackFiles = (message: SlackMessage): SlackFile[] => [...message.fi
  */
 export function slackText(message: SlackMessage, names: ReadonlyMap<string, string> = new Map()): string {
   const attachments = message.attachments.filter(item => !item.from_url || item.is_msg_unfurl || item.is_share).map(item => {
-    const said = [item.pretext, item.title, item.text || item.fallback].filter(Boolean).join('\n')
-    return item.is_msg_unfurl || item.is_share ? `[Forwarded message${item.author_name ? ` from ${item.author_name}` : ''}] ${said}` : said
+    const text = item.text || blocksText(item.blocks) || (item.fallback === NO_PREVIEW ? '' : item.fallback)
+    const content = [item.pretext, item.title, text].filter(Boolean).join('\n')
+    return item.is_msg_unfurl || item.is_share ? `[Forwarded message${item.author_name ? ` from ${item.author_name}` : ''}] ${content}` : content
   })
-  return [...[message.text ?? '', ...attachments].map(text => readable(text, names)), ...slackFiles(message).map(fileLine)].filter(Boolean).join('\n')
+  return [...[said(message), ...attachments].map(text => readable(text, names)), ...slackFiles(message).map(fileLine)].filter(Boolean).join('\n')
 }
 
 /** Who posted a message: the bot's user where it has one, else the integration (`B…`), as for incoming webhooks. */
@@ -88,7 +126,7 @@ export function slackTrigger(channelId: string, input: unknown, bot: Pick<SlackB
   // A thread's first message names itself as its thread once it has replies.
   const root = message.thread_ts === ts ? undefined : message.thread_ts
   const direct = isDirect(channelId)
-  const mentioned = [...(message.text ?? '').matchAll(USER)].some(match => match[1] === bot.userId)
+  const mentioned = [...said(message).matchAll(USER)].some(match => match[1] === bot.userId)
   return { id: slackTriggerId(channelId, ts), source: SOURCE, threads: [{ source: SOURCE, id: slackThreadId(channelId, root ?? ts) }],
     actor: { source: SOURCE, id: sender.id }, human: sender.human,
     ...direct ? { addressed: 'direct' as const } : mentioned ? { addressed: 'mention' as const } : {},

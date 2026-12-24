@@ -280,18 +280,41 @@ function legacyText(value: string): string {
     .replaceAll('related_tasks', 'related_tickets').replace(/(?<![\w/-])event\//g, 'trigger/').replace(/(?<![\w/-])task\//g, 'ticket/').replaceAll('<event-id>', '<trigger-id>')
     .replace(/\bguide\/([a-z][a-z0-9-]*)\b/g, (_match, name: string) => LEGACY_FIXED.has(name) ? `the ${name} section` : `skill dsh-superagent-${name}`))
 }
+/** Skill names that became built in after schema 10; `feishu` and `github` always were. */
+const TAKEN_SKILLS = ['slack']
+/** Renames a team's skill whose name a built-in skill has taken since, such as `slack` to `slack-team`, so its version stays readable. */
+function freeSkillNames(config: unknown): { config: unknown; renamed: (readonly [string, string])[] } {
+  const renamed: (readonly [string, string])[] = []
+  if (!isObject(config)) return { config, renamed }
+  const result: Record<string, unknown> = { ...config }
+  for (const field of ['skills', 'guides']) {
+    const skills = result[field]
+    if (!isObject(skills)) continue
+    for (const name of TAKEN_SKILLS.filter(taken => Object.hasOwn(skills, taken))) {
+      let free = `${name}-team`
+      while (Object.hasOwn(skills, free)) free += '-old'
+      renamed.push([name, free])
+    }
+    const names = new Map(renamed)
+    result[field] = Object.fromEntries(Object.entries(skills).map(([name, body]) => [names.get(name) ?? name, body]))
+  }
+  return { config: result, renamed }
+}
 /**
  * Upgrade a stored prompt configuration to current sections, tool names, and skill references; legacy configurations take
  * built-in team sections, keep custom guides as skills, and carry any auto-merge line threshold into `delivery`.
  */
-function normalize(config: unknown): PromptConfig {
+function normalize(stored: unknown): PromptConfig {
+  const { config, renamed } = freeSkillNames(stored)
   const legacy = LegacyPromptConfigSchema.safeParse(config)
   const limit = legacy.success ? /fewer than (\d+) lines \(additions plus deletions\)/.exec(legacy.data.guides.work ?? '')?.[1] : undefined
   const current = legacy.success ? { ...teamDefaults, delivery: limit ? teamDefaults.delivery.replace(autoMergeThreshold(200), autoMergeThreshold(Number(limit))) : teamDefaults.delivery,
     skills: Object.fromEntries(Object.entries(legacy.data.guides).filter(([name]) => !LEGACY_FIXED.has(name)).map(([name, body]) => [name, legacyText(body)])) }
     : PromptConfigSchema.parse(config)
-  return { communication: currentNames(current.communication), scope: currentNames(current.scope), delivery: currentNames(current.delivery),
-    skills: Object.fromEntries(Object.entries(current.skills).map(([name, body]) => [name, currentNames(body)])) }
+  const text = (value: string): string => renamed.reduce((result, [from, to]) =>
+    result.replace(new RegExp(`\\bdsh-superagent-${from}(?![\\w-])`, 'g'), `dsh-superagent-${to}`), currentNames(value))
+  return { communication: text(current.communication), scope: text(current.scope), delivery: text(current.delivery),
+    skills: Object.fromEntries(Object.entries(current.skills).map(([name, body]) => [name, text(body)])) }
 }
 /**
  * Normalize stored prompt revisions to current sections and names (recording original configs under `legacy` when saved

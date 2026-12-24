@@ -21,6 +21,7 @@ export const SETUP_PROBLEMS = {
   feishuNoBot: ['feishu', 'The Feishu bot API did not return the bot\'s open_id.'],
   slackTokenUnset: ['slack', 'The Slack Source needs both token files; {field} is not set.'],
   slackTokenUnreadable: ['slack', 'The Slack token file {file} does not hold the token it should.'],
+  slackUnreachable: ['slack', 'Slack could not be reached to check the bot token.'],
   slackAuthFailed: ['slack', 'Slack refused the bot token.'],
   slackNotBot: ['slack', 'The Slack bot token does not belong to a bot.'],
   slackSocketFailed: ['slack', 'Slack opened no Socket Mode connection for the app-level token.'],

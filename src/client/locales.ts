@@ -769,6 +769,7 @@ const TEXT = {
   'setup.feishuNoBot': ['飞书机器人接口没有返回机器人的 open_id。', SETUP_PROBLEMS.feishuNoBot[1]],
   'setup.slackTokenUnset': ['Slack 来源需要两个 token 文件；没有设置 {field}。', SETUP_PROBLEMS.slackTokenUnset[1]],
   'setup.slackTokenUnreadable': ['Slack token 文件 {file} 里没有应有的 token。', SETUP_PROBLEMS.slackTokenUnreadable[1]],
+  'setup.slackUnreachable': ['无法连接 Slack，没能检查机器人 token。', SETUP_PROBLEMS.slackUnreachable[1]],
   'setup.slackAuthFailed': ['Slack 拒绝了机器人 token。', SETUP_PROBLEMS.slackAuthFailed[1]],
   'setup.slackNotBot': ['这个 Slack 机器人 token 不属于机器人。', SETUP_PROBLEMS.slackNotBot[1]],
   'setup.slackSocketFailed': ['Slack 没有为应用级 token 打开 Socket Mode 连接。', SETUP_PROBLEMS.slackSocketFailed[1]],

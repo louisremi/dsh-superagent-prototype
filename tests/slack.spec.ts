@@ -80,6 +80,24 @@ describe('Slack messages as Triggers', () => {
   })
 })
 
+describe('Slack messages written as blocks', () => {
+  it('reads the blocks of a message or attachment that has no text', () => {
+    const text = (message: object) => triggerOf('CTEAM', { ts: TS, subtype: 'bot_message', bot_id: 'BCI', ...message }).text
+    const blocks = [{ type: 'header', text: { type: 'plain_text', text: 'Disk full' } }, { type: 'section', text: { type: 'mrkdwn', text: 'On <https://a.example|db-1>' }, fields: [{ type: 'mrkdwn', text: 'Used: 99%' }, { type: 'mrkdwn', text: 'Zone: a' }] },
+      { type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: 'Ask ' }, { type: 'user', user_id: 'UALICE' }, { type: 'text', text: ' now' }] },
+        { type: 'rich_text_list', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: 'one' }] }, { type: 'rich_text_section', elements: [{ type: 'text', text: 'two' }] }] }] },
+      { type: 'table', rows: [[{ type: 'raw_text', text: 'a' }, { type: 'raw_text', text: 'b' }]] }, { type: 'divider' }]
+    const written = 'Disk full\nOn db-1 (https://a.example)\nUsed: 99%\nZone: a\nAsk @UALICE now\none\ntwo\na | b'
+    expect(text({ blocks })).toBe(written)
+    expect(text({ text: '', attachments: [{ fallback: '[no preview available]', blocks }] })).toBe(written)
+    expect(text({ attachments: [{ fallback: '[no preview available]' }] })).toBe('')
+    expect(text({ attachments: [{ title: 'Build', fallback: 'Build failed' }] })).toBe('Build\nBuild failed')
+    // Slack writes a person's message in both forms.
+    expect(text({ text: 'said once', blocks })).toBe('said once')
+    expect(slackTrigger('CTEAM', { ts: TS, bot_id: 'BCI', blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'user', user_id: 'UBOT' }] }] }] }, bot)).toMatchObject({ addressed: 'mention' })
+  })
+})
+
 describe('Slack Source settings', () => {
   it('receives listed channels, direct messages and, where set, mentions elsewhere', () => {
     const scope = (channelId: string, config: Partial<SlackConfig> = {}) => slackKind.scope!({ meta: { channelId, direct: channelId.startsWith('D') } }, { ...host().config, ...config })
@@ -90,17 +108,26 @@ describe('Slack Source settings', () => {
     expect(scope('D1')).toMatchObject({ listened: true })
     expect(scope('D1', { directMessages: false })).toMatchObject({ listened: false })
   })
-  it('syncs active people of the own workspace, not bots, departed people or other organizations', async () => {
+  it('syncs active people of the own workspace, not guests, bots, departed people or other organizations', async () => {
     const h = host(), base = { team_id: 'T1', profile: { display_name: '' } }
     const users: Record<string, object> = { UALICE: { ...base, name: 'alice', profile: { display_name: 'Alice' } }, UBOB: { ...base, name: 'bob', real_name: 'Bob' }, UAPP: { ...base, is_bot: true },
-      UGONE: { ...base, deleted: true }, UPARTNER: { ...base, team_id: 'T2' } }
+      UGONE: { ...base, deleted: true }, UGUEST: { ...base, is_restricted: true }, USINGLE: { ...base, is_restricted: true, is_ultra_restricted: true }, UPARTNER: { ...base, team_id: 'T2' } }
     fakeSlack({ 'users.info': ({ user }) => users[user!] ? { user: { id: user, ...users[user!] } } : { error: 'user_not_found' },
-      'conversations.members': ({ cursor }) => cursor ? { members: ['UPARTNER', 'UNKNOWN', 'UALICE'] } : { members: ['UBOB', 'UAPP', 'UGONE'], response_metadata: { next_cursor: 'n' } } })
+      'conversations.members': ({ cursor }) => cursor ? { members: ['UPARTNER', 'UGUEST', 'USINGLE', 'UNKNOWN', 'UALICE'] } : { members: ['UBOB', 'UAPP', 'UGONE'], response_metadata: { next_cursor: 'n' } } })
     const part = { allowed: [{ id: 'ULEFT', name: 'Left' }, { id: 'UALICE', name: 'Old' }], syncChannel: 'CTEAM' }
     const run = () => slackKind.policy!.sync!.run({ ...h, context: () => h.context } as never, part, never())
     expect(await run()).toEqual({ syncChannel: 'CTEAM', allowed: [{ id: 'UALICE', name: 'Alice' }, { id: 'UBOB', name: 'Bob' }] })
     fakeSlack({ 'conversations.members': () => ({ members: ['UALICE'] }), 'users.info': () => ({ error: 'internal_error' }) })
     await expect(run()).rejects.toThrow('internal_error')
+  })
+  it('reads a large channel from the user list by page, and looks up only who is missing there', async () => {
+    const h = host(), ids = Array.from({ length: 700 }, (_, index) => `U${index}`)
+    const user = (id: string) => ({ id, team_id: 'T1', name: id.toLowerCase() })
+    const slack = fakeSlack({ 'conversations.members': () => ({ members: [...ids, 'UPARTNER'] }), 'users.info': ({ user: id }) => ({ user: { ...user(id!), team_id: 'T2' } }),
+      'users.list': ({ cursor }) => cursor ? { members: ids.slice(500).map(user) } : { members: [...ids.slice(0, 500).map(user), user('UELSEWHERE'), { odd: 1 }], response_metadata: { next_cursor: 'n' } } })
+    const part = await slackKind.policy!.sync!.run({ ...h, context: () => h.context } as never, { allowed: [], syncChannel: 'CTEAM' }, never())
+    expect(part.allowed.map(entry => entry.id)).toEqual(ids)
+    expect([slack.calls('users.list').length, slack.calls('users.info')]).toEqual([2, [{ user: 'UPARTNER' }]])
   })
 })
 
@@ -146,6 +173,29 @@ describe('Slack live connection', () => {
     live.message('good', { channel: 'CTEAM', ts: tsAt(0), user: 'UALICE', text: 'hi' })
     await vi.waitFor(() => { expect(h.health.slack).toMatchObject({ state: 'ready' }) })
     expect(live.acknowledged).toEqual(['bad', 'good'])
+    await stop()
+  })
+  it('passes over events it does not read, whatever their form', async () => {
+    const h = host(), { stop } = start(h)
+    const live = await socket()
+    live.frame({ type: 'hello' })
+    live.frame({ type: 'events_api', envelope_id: 'rename', payload: { event: { type: 'channel_rename', channel: { id: 'CTEAM', name: 'new' } } } })
+    await vi.waitFor(() => { expect(live.acknowledged).toEqual(['rename']) })
+    expect(h.health.slack).toMatchObject({ state: 'ready' })
+    await stop()
+  })
+  it('stores nothing of a conversation it does not receive, except a mention', async () => {
+    const h = host(), { stop, slack } = start(h)
+    h.store.setSettings({ ...h.store.settings(), sources: { ...h.store.settings().sources, slack: { enabled: true, config: { directMessages: false } } } })
+    const live = await socket()
+    live.frame({ type: 'hello' })
+    live.message('hr', { channel: 'CHR', ts: tsAt(0), user: 'UALICE', text: 'confidential, <@UCAROL>' })
+    live.message('dm', { channel: 'DALICE', ts: tsAt(1), user: 'UALICE', text: 'private' })
+    live.message('at', { channel: 'CHR', ts: tsAt(2), user: 'UALICE', text: '<@UBOT> hello' })
+    await vi.waitFor(() => { expect(live.acknowledged).toEqual(['hr', 'dm', 'at']) })
+    expect(h.texts()).toEqual(['@superagent hello'])
+    expect(slack.calls('users.info')).toEqual([])
+    expect(h.store.get(KV.slack.directs)).toBeUndefined()
     await stop()
   })
   it('opens a new connection at once when Slack asks for one, and waits after a failure', async () => {
@@ -234,10 +284,10 @@ describe('Slack recovery', () => {
     expect(h.health['slack-history']).toMatchObject({ state: 'ready', detail: expect.stringContaining('1 unreadable messages skipped') })
   })
   it('polls subscribed threads from where they were followed, and keeps a failure on the Thread', async () => {
-    const h = host(), root = tsAt(-7200), key = `slack:COTHER:${root}`
-    h.store.threads.save({ key, ref: { source: 'slack', id: `COTHER:${root}` }, createdAt: minutesAgo(30), subscriptions: ['ticket'], correlated: [], pending: [], meta: {} })
+    const h = host(), root = tsAt(-7200), key = `slack:CTEAM:${root}`
+    h.store.threads.save({ key, ref: { source: 'slack', id: `CTEAM:${root}` }, createdAt: minutesAgo(30), subscriptions: ['ticket'], correlated: [], pending: [], meta: {} })
     vi.spyOn(h.context.tickets, 'get').mockReturnValue({ state: 'open' } as never)
-    const slack = fakeSlack(conversations({ COTHER: [{ ts: root, user: 'UALICE', text: 'root' }, { ts: tsAt(-3600), thread_ts: root, user: 'UALICE', text: 'earlier' }, { ts: tsAt(-60), thread_ts: root, user: 'UALICE', text: 'new' }] }))
+    const slack = fakeSlack(conversations({ CTEAM: [{ ts: root, user: 'UALICE', text: 'root' }, { ts: tsAt(-3600), thread_ts: root, user: 'UALICE', text: 'earlier' }, { ts: tsAt(-60), thread_ts: root, user: 'UALICE', text: 'new' }] }))
     await pollThreads(h.context, never())
     expect(h.texts()).toEqual(['new'])
     slack.routes['conversations.replies'] = () => ({ error: 'channel_not_found' })
@@ -304,6 +354,15 @@ describe('Slack reads', () => {
     await expect(slackRead(commands, own, `slack/${ref.triggerId}/message`, 50)).rejects.toThrow('source trigger is required')
     await expect(slackRead(commands, own, `slack/${own.triggerId}/message/cursor`, 50)).rejects.toThrow('Use slack/')
   })
+  it('gives the messages right after one, in a busy channel too', async () => {
+    const { commands } = host(), at = (seconds: number) => `${1790000000 + seconds}.000100`
+    const said = (seconds: number, text: string) => ({ ts: at(seconds), user: 'UALICE', text })
+    const ref = slackRef(triggerOf('CTEAM', said(0, 'request')))!
+    const around = async (rest: object[]) => { fakeSlack(conversations({ CTEAM: [said(0, 'request'), ...rest] as Record<string, unknown>[] })); return (await slackRead(commands, ref, `slack/${ref.triggerId}/around`, 50) as SlackView).messages.map(message => message.text) }
+    expect(await around(Array.from({ length: 900 }, (_, index) => said(index + 1, `after ${index + 1}`)))).toEqual(['request', 'after 1', 'after 2', 'after 3', 'after 4', 'after 5'])
+    // Few at first, then many: the longer range is read whole as well.
+    expect(await around([said(60, 'soon'), ...Array.from({ length: 450 }, (_, index) => said(7200 + index, `later ${index}`))])).toEqual(['request', 'soon', 'later 0', 'later 1', 'later 2', 'later 3'])
+  })
   it('pages a thread without repeating its first message', async () => {
     const { commands } = host(), ref = slackRef(triggerOf('CTEAM', reply))!
     const slack = fakeSlack({ ...conversations(channel), 'conversations.replies': ({ cursor }) => cursor ? { has_more: false, messages: [root, reply] }
@@ -343,9 +402,13 @@ describe('Slack images', () => {
     expect(slack.requests.at(-1)).toMatchObject({ url: FILE, authorization: `Bearer ${BOT_TOKEN}` })
   })
   it('asks Slack about a shared file that arrives without details', async () => {
-    const slack = fakeSlack({ ...conversations({ CTEAM: [message([{ id: 'F1', file_access: 'check_file_info' }])] }), 'files.info': () => ({ file }), [FILE]: () => new Response('image') })
-    expect(await read(agentWith(['image']).agent, message())).toMatchObject({ image: saved })
+    const held = message([{ id: 'F1', file_access: 'check_file_info' }]), { text } = triggerOf('CTEAM', held)
+    const slack = fakeSlack({ ...conversations({ CTEAM: [held] }), 'files.info': () => ({ file }), [FILE]: () => new Response('image') })
+    expect(slackThreadContext.images!(text)).toEqual(['F1'])
+    expect(await read(agentWith(['image']).agent, held, text)).toMatchObject({ image: saved })
     expect(slack.calls('files.info')).toEqual([{ file: 'F1' }])
+    slack.routes['files.info'] = () => ({ file: { ...file, mimetype: 'application/pdf' } })
+    await expect(read(agentWith(['image']).agent, held, text)).rejects.toThrow('not a supported')
   })
   it('refuses files the message does not hold, other types, large and external files, and models without images', async () => {
     const { agent, saveImage } = agentWith(['image'])

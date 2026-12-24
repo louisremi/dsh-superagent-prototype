@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { resolveSlackBot } from '../src/deployment.ts'
+import { resolveSlackBot, type KnownSlackBot } from '../src/deployment.ts'
 import { readToken, SlackError, slackCall, slackDownload } from '../src/infra/slack-api.ts'
 import { main } from '../src/slack-bot.ts'
 import { APP_TOKEN, BOT_TOKEN, fakeSlack, slackBot } from './fixtures/slack.ts'
@@ -43,6 +43,8 @@ describe('Slack API client', () => {
     slack.routes[FILE] = () => new Response('<html>Sign in</html>', { headers: { 'content-type': 'text/html; charset=utf-8' } })
     await expect(slackDownload(BOT_TOKEN, FILE, 100)).rejects.toThrow('files:read')
     expect(slack.requests).toHaveLength(4)
+    // A file that is HTML itself.
+    expect((await slackDownload(BOT_TOKEN, FILE, 100, undefined, 'text/html')).toString()).toContain('Sign in')
   })
   it('refuses a token of another kind without showing it', async () => {
     const file = join(mkdtempSync(join(tmpdir(), 'slack-token-')), 'token')
@@ -81,6 +83,27 @@ describe('Slack setup', () => {
     slack.routes['auth.test'] = () => ({ error: 'invalid_auth' })
     await refuses('slackAuthFailed', files)
   })
+  it('goes on with the bot it knows while Slack cannot be reached, and never with one of another token', async () => {
+    const down = () => new Response('', { status: 503 })
+    const slack = fakeSlack({ 'auth.test': () => identity, 'apps.connections.open': down })
+    const files = slackBot(), { botTokenFile, appTokenFile } = files
+    let bot: KnownSlackBot | undefined
+    const known = { get: () => bot, set: (value: KnownSlackBot) => { bot = value } }
+    const resolve = () => resolveSlackBot({ botTokenFile, appTokenFile }, undefined, known)
+    const found = await resolve()
+    expect(found).toMatchObject({ userId: 'UBOT', botId: 'BBOT' })
+    expect(JSON.stringify(bot)).not.toContain('secret')
+    slack.routes['auth.test'] = down
+    expect(await resolve()).toEqual(found)
+    slack.routes['auth.test'] = () => { throw new TypeError('fetch failed') }
+    expect(await resolve()).toEqual(found)
+    // Slack's own refusal is final, whatever was known.
+    slack.routes['auth.test'] = () => ({ error: 'token_revoked' })
+    await expect(resolve()).rejects.toMatchObject({ code: 'slackAuthFailed' })
+    slack.routes['auth.test'] = down
+    writeFileSync(botTokenFile, 'xoxb-2-another-secret')
+    await expect(resolve()).rejects.toMatchObject({ place: 'slack', code: 'slackUnreachable' })
+  })
 })
 
 describe('slack-bot', () => {
@@ -102,6 +125,9 @@ describe('slack-bot', () => {
     expect(await run('download', 'F1', path)).toEqual({ path, bytes: 5, mimetype: 'image/png' })
     await expect(run('download', 'F1', path)).rejects.toThrow('EEXIST')
     expect(readFileSync(path, 'utf8')).toBe('image')
+    slack.routes['files.info'] = () => ({ file: { url_private: FILE, mimetype: 'text/html' } })
+    slack.routes[FILE] = () => new Response('<p>report</p>', { headers: { 'content-type': 'text/html' } })
+    expect(await run('download', 'F1', `${path}.html`)).toMatchObject({ bytes: 13 })
     slack.routes['files.info'] = () => ({ file: { url_private: 'https://drive.example/x', is_external: true } })
     await expect(run('download', 'F1', `${path}-2`)).rejects.toThrow('not hosted by Slack')
   })

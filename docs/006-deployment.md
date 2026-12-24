@@ -205,7 +205,7 @@ Check dsh-superagent: run `scripts/dsh-superagent --profile superagent status` i
 Setup must succeed before polling or work starts. Overview lists missing requirements and links to their settings. A settings change runs setup again. If you fix something outside the application, such as CLI authentication, choose **Check again**.
 
 1. **Sources.** Set the GitHub repository (`owner/name`) and agent CLI, for example `/home/me/.local/bin/gh-agent`. Requests normally arrive through the agent account's notifications. A new Issue or comment mentioning the account arrives on the next poll; adding a mention by editing an existing Issue body does not. Post a new comment instead. For Feishu, set the bot CLI, chats, each chat's receive-all or mentions-only mode, and whether to receive direct messages. For Slack, set the two token files, the channels and the same choices; messages sent while dsh-superagent was not connected are recovered in the listed channels, known direct messages and subscribed threads, not in other channels.
-2. **Policy.** The two example rules can be edited or removed. Under **On each Source**, add the GitHub accounts and Feishu or Slack users who may ask for work; until a list has someone, no request can become a Ticket. With Feishu or Slack, a chat or channel can be chosen to sync the list from, at startup and on **Sync now**. A Slack sync leaves out bots, deactivated users and people from other organizations in shared channels.
+2. **Policy.** The two example rules can be edited or removed. Under **On each Source**, add the GitHub accounts and Feishu or Slack users who may ask for work; until a list has someone, no request can become a Ticket. With Feishu or Slack, a chat or channel can be chosen to sync the list from, at startup and on **Sync now**. A Slack sync leaves out bots, deactivated users, guests and people from other organizations in shared channels; add a guest who may ask for work by hand.
 3. **Execution.** The directory root and a prepare command. To give each Ticket a checkout of the repository:
 
    ```sh
@@ -283,7 +283,7 @@ curl -s -X PUT -H 'x-orchestrator-request: 1' -H 'content-type: application/json
 
 Setup uses the DeepSeek Harness subprocess service, as worker shells do. It removes environment variables whose names contain KEY, PASSWORD, SECRET or TOKEN.
 
-Setup verifies the GitHub repository and the agent's push access, writes the worker environment, and checks that git uses only the agent credentials for github.com. A Feishu or Slack setup failure disables only that Source.
+Setup verifies the GitHub repository and the agent's push access, writes the worker environment, and checks that git uses only the agent credentials for github.com. A Feishu or Slack setup failure disables only that Source. While Slack cannot be reached, setup goes on with the bot it found before by the same token, and the Source connects once Slack answers.
 
 The process environment that setup writes:
 
@@ -393,6 +393,7 @@ Setup problems appear on the overview with a link to the fix, in the panel's lan
 | `The bot lark-cli does not work.` or `The bot identity of app … is …` | Check the configuration's app id and secret |
 | `The Feishu bot is not a member of the chat.` | Add the bot to the chat in the chat's settings; the next attempt succeeds |
 | `The Slack token file … does not hold the token it should.` | Check that the file is readable, and that the bot token (`xoxb-…`) and the app-level token (`xapp-…`) are not swapped |
+| `Slack could not be reached to check the bot token.` | Nothing, if the network comes back: setup checks again every minute, and restarts once to take the Slack Source in |
 | `Slack refused the bot token.` | Reinstall the app and save its new bot token; the text ends with Slack's reason |
 | `Slack opened no Socket Mode connection for the app-level token.` | Switch Socket Mode on, and create the app-level token with `connections:write` |
 | `slack-history` reports `not_in_channel` or `channel_not_found` | Invite the bot to the channel; the next round recovers what it missed |

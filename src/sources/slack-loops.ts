@@ -9,7 +9,7 @@ import { consumerRetry } from './feishu-loops.ts'
 import { health, type SourceContext } from './host.ts'
 import { cursorAt, POLL_HORIZON_MS, pollThreads as pollEach } from './poll.ts'
 import { slackNames, slackPages } from './slack-read.ts'
-import { isDirect, slackPeople, slackTime, slackTrigger, slackTs, SlackMessageSchema, SOURCE, type SlackMessage } from './slack-trigger.ts'
+import { isDirect, slackPeople, slackScope, slackTime, slackTrigger, slackTs, SlackMessageSchema, SOURCE, type SlackMessage } from './slack-trigger.ts'
 import type { SlackConfig } from './slack.ts'
 
 /** When the live connection last started listening; messages before then may have been missed. */
@@ -28,7 +28,11 @@ const bot = (ctx: SourceContext): SlackBot => {
 const NAMES_WAIT_MS = 1500
 async function receive(ctx: SourceContext, channelId: string, message: SlackMessage, signal: AbortSignal): Promise<void> {
   // Decide first whether the message gives a Trigger at all, so others ask Slack for no names.
-  if (!slackTrigger(channelId, message, bot(ctx))) return
+  const draft = slackTrigger(channelId, message, bot(ctx)), config = enabled(ctx)
+  if (!draft || !config) return
+  // Slack sends every message of the conversations the bot is in. Those the Source does not receive are not stored, except one
+  // that mentions the bot, whose filtering the panel shows.
+  if (!slackScope(draft.meta, config).listened && draft.meta.mentioned !== true) return
   const people = slackPeople(message).filter(id => id !== message.user && id !== bot(ctx).userId)
   const names = people.length ? await slackNames(ctx.commands.withSignal(AbortSignal.any([signal, AbortSignal.timeout(NAMES_WAIT_MS)])), people) : new Map<string, string>()
   signal.throwIfAborted()
@@ -81,7 +85,7 @@ const READY_MS = 45_000
 const LIFETIME_MS = 3600_000
 const FRAME_MAX = 1_048_576
 const FrameSchema = z.looseObject({ type: z.string(), reason: z.string().optional(), envelope_id: z.string().optional(),
-  payload: z.looseObject({ event: z.looseObject({ type: z.string(), channel: z.string().optional() }).optional() }).optional() })
+  payload: z.looseObject({ event: z.looseObject({ type: z.string(), channel: z.unknown().optional() }).optional() }).optional() })
 /** Listens on one connection until Slack asks for a new one, its hour is over, or `signal` aborts; throws when it fails. */
 async function listen(ctx: SourceContext, signal: AbortSignal, live: Live): Promise<void> {
   const socket = new WebSocket(await ctx.commands.withSignal(signal).slackSocket())
@@ -129,10 +133,10 @@ async function listen(ctx: SourceContext, signal: AbortSignal, live: Live): Prom
 async function take(ctx: SourceContext, frame: z.infer<typeof FrameSchema>, signal: AbortSignal): Promise<string | undefined> {
   const event = frame.type === 'events_api' ? frame.payload?.event : undefined
   // Events that arrive while the Source is being switched off are dropped.
-  if (event?.type !== 'message' || !event.channel || !enabled(ctx)) return undefined
+  if (event?.type !== 'message' || typeof event.channel !== 'string' || !enabled(ctx)) return undefined
   const message = SlackMessageSchema.safeParse(event)
   if (!message.success) return `Unreadable Slack message: ${message.error.issues[0]?.path.join('.')}`
-  if (isDirect(event.channel)) {
+  if (isDirect(event.channel) && enabled(ctx)?.directMessages) {
     ctx.state.set(KV.slack.directs, { ...ctx.state.get(KV.slack.directs), [event.channel]: slackTime(message.data.ts) })
   }
   await receive(ctx, event.channel, message.data, signal)

@@ -425,6 +425,7 @@ Some generic modules still refer directly to GitHub, Feishu or Slack:
 | `tests/feishu-read.spec.ts`, `tests/github-read.spec.ts` | Feishu and GitHub reads |
 | `tests/slack.spec.ts` | The Slack Source on a `SourceContext`: translation, the live connection, recovery, replies, reads and images |
 | `tests/slack-api.spec.ts` | The Slack API client, the check of the Slack tokens, and the `slack-bot` command |
+| `tests/slack-setup.spec.ts` | A start while Slack cannot be reached, and one while a Source is slow to give its allowed list |
 | `tests/admission-context.spec.ts`, `tests/feishu-image.spec.ts` | The Thread window of assessments, and Feishu image reads |
 | `tests/assessment.spec.ts` | What the MasterAssessor keeps per Eval, and when it lets go |
 | `tests/background.spec.ts` | Waiting for a worker's shell jobs and subagents: an end that woke it, and a host that stops |

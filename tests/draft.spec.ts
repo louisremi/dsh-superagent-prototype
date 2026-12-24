@@ -113,3 +113,10 @@ it('removes an element of a named list that mine deleted and theirs changed, and
   expect(merged([rule('a', 'A'), rule('b', 'B')], [rule('a', 'A')], [rule('a', 'A'), rule('b', 'B?')]))
     .toEqual({ value: [rule('a', 'A')], conflicts: [['b']] })
 })
+
+it('merges the channels two people add to a Slack Source', () => {
+  const channel = (channelId: string) => ({ channelId, listen: 'mentions' }), config = (...ids: string[]) => ({ config: { channels: ids.map(channel) } })
+  const { value, conflicts } = merged(config('C0'), config('C0', 'C2'), config('C0', 'C1'))
+  expect((value as { config: { channels: { channelId: string }[] } }).config.channels.map(row => row.channelId).sort()).toEqual(['C0', 'C1', 'C2'])
+  expect(conflicts).toEqual([])
+})

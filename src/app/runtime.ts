@@ -52,6 +52,8 @@ import { executorTools, type ExecutorToolsHost } from './tools/executor.ts'
 
 // Source plugins interact with dsh-superagent exclusively through the `SourceHost` service interface.
 declare module '@deepseek-ai/cordis' { interface Context { orchestrator: SourceHost } }
+/** Longest a start waits for the allowed lists that Sources keep, before work resumes under the saved ones. */
+const SYNC_WAIT_MS = 20_000
 const now = (): string => new Date().toISOString()
 /** Fork: marks that `DSH_SUPERAGENT_DEFAULT_WORKSPACE` was already registered once, so deleting it in the UI sticks. */
 const DEFAULT_WORKSPACE_SEEDED = record<true>('fork-default-workspace-seeded')
@@ -103,7 +105,8 @@ export class Runtime extends Service implements SourceHost {
       const config = this.config = new ConfigStore(machine.configDir, { readOnly: machine.configReadOnly })
       const report = (error: unknown) => { ctx.logger.warn('dsh-superagent: %s', String(error)) }
       const store = opened = this.store = new Store(join(machine.stateDir, 'orchestrator.sqlite'), report, config)
-      const setup = this.setup = new Setup({ context: ctx, machine, lifetime: this.lifetime, restart })
+      const setup = this.setup = new Setup({ context: ctx, machine, lifetime: this.lifetime, restart,
+        knownSlack: { get: () => store.get(KV.slack.bot), set: bot => { store.set(KV.slack.bot, bot) } } })
       const deployed = () => setup.configured()
         ? environmentOf({ deployment: setup.deployment, sources: this.sources, settings: store.settings() }) : undefined
       const feishu = () => setup.configured() && !!setup.deployment.feishu, slack = () => setup.configured() && !!setup.deployment.slack
@@ -230,7 +233,9 @@ export class Runtime extends Service implements SourceHost {
     this.sessions.install()
     this.executor.install()
     await this.sessions.ensure(this.masterId, this.machine.stateDir, 'dsh-superagent orchestrator', 'orchestrator')
-    for (const id of this.settings.syncable()) await this.settings.sync(id).catch(() => { /* sync() records its failure in health. */ })
+    // Work starts under fresh lists where they arrive in time; a slow Source finishes its list while the others work.
+    const synced = (async () => { for (const id of this.settings.syncable()) await this.settings.sync(id).catch(() => { /* sync() records its failure in health. */ }) })()
+    await Promise.race([synced, new Promise(resolve => { setTimeout(resolve, SYNC_WAIT_MS).unref() })])
     // If stop() was called while awaiting setup, session creation, or policy sync, do not start background loops.
     if (this.closing()) return
     this.executor.resume()

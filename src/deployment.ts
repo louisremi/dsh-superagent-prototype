@@ -1,5 +1,6 @@
 /** Plugin configuration and startup verification for repository access and agent CLI identities. */
 import { DEFAULT_PROMPT_MAX_CHARS, LIMITS } from './limits.ts'
+import { createHash } from 'node:crypto'
 import { accessSync, constants, statSync } from 'node:fs'
 import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import type { Volatile } from '@deepseek-ai/cordis'
@@ -7,7 +8,7 @@ import s from '@deepseek-ai/schemastery'
 import { z } from 'zod'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { runAsWorker, sameDirectory, withoutDirectory, workerBin } from './infra/environment.ts'
-import { readToken, slackCall } from './infra/slack-api.ts'
+import { readToken, slackCall, slackOutage } from './infra/slack-api.ts'
 import { SetupError } from './setup.ts'
 
 const reason = (error: unknown): string => error instanceof Error ? error.message : String(error)
@@ -164,23 +165,40 @@ export async function resolveFeishuBot(machine: Machine, feishu: unknown, probe:
 
 const SlackIdentity = z.object({ url: z.url({ protocol: /^https$/ }), user: z.string(), user_id: z.string(), team_id: z.string(),
   bot_id: z.string().optional(), enterprise_id: z.string().nullish() })
+/** The bot last found behind a bot token, which is named by its hash. */
+export interface KnownSlackBot { token: string; identity: z.infer<typeof SlackIdentity> }
+/** Longest setup waits for each Slack answer; other Sources wait with it. */
+const SLACK_CHECK_MS = 10_000
 /**
  * Verify that the two token files hold a bot token and an app-level token that Slack accepts. A user token is refused: with it
- * the host and the workers would act as that person.
+ * the host and the workers would act as that person. While Slack cannot be reached, the bot found before by the same token,
+ * kept in `known`, stands in, and the Source's connection retries by itself.
+ * @throws SetupError `slackUnreachable` when there is none.
  */
-export async function resolveSlackBot(slack: unknown, signal?: AbortSignal): Promise<SlackBot | undefined> {
+export async function resolveSlackBot(slack: unknown, signal?: AbortSignal,
+  known?: { get(): KnownSlackBot | undefined; set(bot: KnownSlackBot): void }): Promise<SlackBot | undefined> {
   const files = SlackBotSchema.parse(slack ?? {})
   if (!files.botTokenFile && !files.appTokenFile) return undefined
   for (const field of ['botTokenFile', 'appTokenFile'] as const) if (!files[field]) throw new SetupError('slackTokenUnset', { field })
-  const token = (file: string, kind: 'bot' | 'app') => readToken(file, kind)
+  const read = (file: string, kind: 'bot' | 'app') => readToken(file, kind)
     .catch((error: unknown) => { throw new SetupError('slackTokenUnreadable', { file, output: reason(error) }) })
-  const [bot, app] = [await token(files.botTokenFile, 'bot'), await token(files.appTokenFile, 'app')]
-  const identity = await slackCall(bot, 'auth.test', {}, signal).then(answer => SlackIdentity.parse(answer))
-    .catch((error: unknown) => { throw new SetupError('slackAuthFailed', { output: reason(error) }) })
-  if (!identity.bot_id) throw new SetupError('slackNotBot')
-  // Slack answers with a single-use address; one that is never opened simply expires.
-  await slackCall(app, 'apps.connections.open', {}, signal)
-    .catch((error: unknown) => { throw new SetupError('slackSocketFailed', { output: reason(error) }) })
-  return { ...files, userId: identity.user_id, botId: identity.bot_id, name: identity.user, teamId: identity.team_id, url: identity.url,
+  const [bot, app] = [await read(files.botTokenFile, 'bot'), await read(files.appTokenFile, 'app')]
+  const within = () => { const timeout = AbortSignal.timeout(SLACK_CHECK_MS); return signal ? AbortSignal.any([signal, timeout]) : timeout }
+  const token = createHash('sha256').update(bot).digest('hex'), before = known?.get()
+  let identity = before?.token === token ? before.identity : undefined
+  try {
+    identity = SlackIdentity.parse(await slackCall(bot, 'auth.test', {}, within()))
+    if (!identity.bot_id) throw new SetupError('slackNotBot')
+    known?.set({ token, identity })
+    // Slack answers with a single-use address; one that is never opened simply expires.
+    await slackCall(app, 'apps.connections.open', {}, within()).catch((error: unknown) => {
+      if (!slackOutage(error)) throw new SetupError('slackSocketFailed', { output: reason(error) })
+    })
+  } catch (error) {
+    if (error instanceof SetupError) throw error
+    if (!slackOutage(error)) throw new SetupError('slackAuthFailed', { output: reason(error) })
+    if (!identity) throw new SetupError('slackUnreachable', { output: reason(error) })
+  }
+  return { ...files, userId: identity.user_id, botId: identity.bot_id ?? '', name: identity.user, teamId: identity.team_id, url: identity.url,
     ...identity.enterprise_id ? { enterpriseId: identity.enterprise_id } : {} }
 }

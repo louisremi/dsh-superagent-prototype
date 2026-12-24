@@ -1,7 +1,8 @@
 /** Probes repository and account CLIs, configures the worker execution environment and command shims, and tracks setup readiness. */
+import { setTimeout as delay } from 'node:timers/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import { UserError } from '../core/index.ts'
-import { SETUP_FIELDS, resolveDeployment, resolveFeishuBot, resolveSlackBot, workerProbe, type Deployment, type Machine } from '../deployment.ts'
+import { SETUP_FIELDS, resolveDeployment, resolveFeishuBot, resolveSlackBot, workerProbe, type Deployment, type KnownSlackBot, type Machine } from '../deployment.ts'
 import { agentVariables, applyEnvironment, verifyEnvironment, withoutDirectory, workerBin, writeEnvironment } from '../infra/environment.ts'
 import type { Settings, SettingsBlock } from '../policy.ts'
 import { SetupError, type SetupProblem } from '../setup.ts'
@@ -11,6 +12,8 @@ export interface SetupHost {
   readonly machine: Machine
   readonly lifetime: AbortSignal
   restart(): void
+  /** The Slack bot found by an earlier start, for one while Slack cannot be reached. */
+  readonly knownSlack: { get(): KnownSlackBot | undefined; set(bot: KnownSlackBot): void }
 }
 
 const setupFields = (settings: Settings) =>
@@ -75,6 +78,23 @@ export class Setup {
     const { context, machine, lifetime } = this.host
     return workerProbe(context.subprocess, machine.stateDir, machine.stateDir, lifetime)
   }
+  /** Checks each minute whether Slack, not reached at startup, answers, and restarts to take its Source in. */
+  private async awaitSlack(config: unknown): Promise<void> {
+    const { context, lifetime, knownSlack } = this.host
+    while (!lifetime.aborted) {
+      try {
+        await delay(60_000, undefined, { signal: lifetime, ref: false })
+        await resolveSlackBot(config, lifetime, knownSlack)
+        if (!lifetime.aborted) this.restart()
+        return
+      } catch (error) {
+        if (lifetime.aborted) return
+        if (!(error instanceof SetupError)) { context.logger.warn('dsh-superagent stopped waiting for Slack: %s', String(error)); return }
+        this.slackProblem = error.problem
+        if (error.code !== 'slackUnreachable') return
+      }
+    }
+  }
   private async resolve(settings: Settings): Promise<Deployment> {
     const { context, machine, lifetime } = this.host
     const probe = this.probe()
@@ -86,8 +106,9 @@ export class Setup {
     }
     const [feishu, slack] = await Promise.all([
       resolveFeishuBot(machine, settings.sources.feishu?.config, probe).catch(without('Feishu', problem => { this.feishuProblem = problem })),
-      resolveSlackBot(settings.sources.slack?.config, lifetime).catch(without('Slack', problem => { this.slackProblem = problem })),
+      resolveSlackBot(settings.sources.slack?.config, lifetime, this.host.knownSlack).catch(without('Slack', problem => { this.slackProblem = problem })),
     ])
+    if (this.slackProblem?.code === 'slackUnreachable' && settings.sources.slack?.enabled) void this.awaitSlack(settings.sources.slack.config)
     const resolved = { ...deployment, ...(feishu ? { feishu } : {}), ...(slack ? { slack } : {}) }
     const machineProblem = (error: unknown): never => {
       if (error instanceof SetupError) throw error

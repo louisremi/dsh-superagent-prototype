@@ -5,6 +5,7 @@
 import type { ConfigSettings, RevisionMark } from './app/config-store.ts'
 import type { PromptVersion } from './app/prompts.ts'
 import type { SettingsVersion } from './app/store.ts'
+import type { KnownSlackBot } from './deployment.ts'
 import type { SettingsSave } from './policy.ts'
 import type { Retry } from './sources/github.ts'
 
@@ -63,9 +64,9 @@ export const KV = {
     topics: family<Record<string, string>, [chat: string]>('feishu-history-threads:'),
     seen: family<string[], [thread: string]>('thread-seen:'), initialized: family<boolean, [thread: string]>('thread-initialized:') },
   /**
-   * Slack Source: direct messages with the time of their last message; each channel's cursors for its history and for replies in
+   * Slack Source: the bot last found behind the bot token; direct messages with the time of their last message; each channel's cursors for its history and for replies in
    * its threads; and the cursor of each polled thread.
    */
-  slack: { directs: record<Record<string, string>>('slack-directs'), history: family<string, [channel: string]>('slack-history:'),
+  slack: { bot: record<KnownSlackBot>('slack-identity'), directs: record<Record<string, string>>('slack-directs'), history: family<string, [channel: string]>('slack-history:'),
     threads: family<string, [channel: string]>('slack-threads:'), seen: family<string, [thread: string]>('slack-seen:') },
 }

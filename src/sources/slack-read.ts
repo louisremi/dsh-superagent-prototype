@@ -39,12 +39,35 @@ export async function slackPages(commands: Commands, method: 'conversations.hist
   return [...found.values()].sort((a, b) => Number(a.ts) - Number(b.ts))
 }
 
-const UserSchema = z.looseObject({ user: z.looseObject({ id: z.string(), name: z.string().default(''), real_name: z.string().nullish(),
-  deleted: z.boolean().default(false), is_bot: z.boolean().default(false), team_id: z.string().nullish(),
+const UserSchema = z.looseObject({ id: z.string(), name: z.string().default(''), real_name: z.string().nullish(),
+  deleted: z.boolean().default(false), is_bot: z.boolean().default(false), is_restricted: z.boolean().default(false), is_ultra_restricted: z.boolean().default(false), team_id: z.string().nullish(),
   enterprise_user: z.looseObject({ enterprise_id: z.string().nullish() }).nullish(),
-  profile: z.looseObject({ display_name: z.string().nullish(), real_name: z.string().nullish() }).nullish() }) })
-export type SlackUser = z.infer<typeof UserSchema>['user']
-export const readUser = async (commands: Commands, id: string): Promise<SlackUser> => (await commands.slack(UserSchema, 'users.info', { user: id })).user
+  profile: z.looseObject({ display_name: z.string().nullish(), real_name: z.string().nullish() }).nullish() })
+export type SlackUser = z.infer<typeof UserSchema>
+export const readUser = async (commands: Commands, id: string): Promise<SlackUser> => (await commands.slack(z.looseObject({ user: UserSchema }), 'users.info', { user: id })).user
+/** Above this many people, the workspace's list is read by page before anyone is looked up alone. */
+const USERS_ALONE = 50
+const UsersSchema = z.looseObject({ members: z.array(z.unknown()), response_metadata: z.looseObject({ next_cursor: z.string().optional() }).nullish() })
+/** Reads people by ID, leaving out those Slack does not know; any other failure throws, as a person missing for it is not gone. */
+export async function slackUsers(commands: Commands, ids: readonly string[]): Promise<SlackUser[]> {
+  const wanted = new Set(ids), found: SlackUser[] = [], cursors = new Set<string>()
+  let cursor: string | undefined
+  if (wanted.size > USERS_ALONE) {
+    do {
+      const page: z.infer<typeof UsersSchema> = await commands.slack(UsersSchema, 'users.list', { limit: 500, cursor })
+      for (const user of validItems(UserSchema, page.members)) if (wanted.delete(user.id)) found.push(user)
+      cursor = page.response_metadata?.next_cursor || undefined
+      if (cursor && cursors.has(cursor)) throw new Error('Slack returned an incomplete user list')
+      if (cursor) cursors.add(cursor)
+    } while (cursor && wanted.size)
+  }
+  // The list lacks people of other organizations, and those of other workspaces of an Enterprise organization.
+  for (const id of wanted) {
+    const user = await readUser(commands, id).catch((error: unknown) => { if (error instanceof SlackError && error.code === 'user_not_found') return undefined; throw error })
+    if (user) found.push(user)
+  }
+  return found
+}
 export const userName = (user: SlackUser): string => user.profile?.display_name || user.profile?.real_name || user.real_name || user.name || user.id
 /** Names of people met lately, by workspace and user; they are a display aid, reread after an hour. */
 const names = new Map<string, { name: string; at: number }>()
@@ -110,15 +133,26 @@ async function views(commands: Commands, ref: SlackRef, messages: readonly Slack
 }
 const nextOf = (ref: SlackRef, section: string, next: string | undefined): string | null =>
   next ? `slack/${ref.triggerId}/${section}/${encodeURIComponent(next)}` : null
-/** How long after a message `around` looks for the messages that follow it. */
-const AFTER_MS = 24 * 3600_000
+/** How long after a message `around` looks for the messages that follow it, a longer time where a shorter one holds too few. */
+const AFTER_MS = [5 * 60_000, 3600_000, 24 * 3600_000]
+/** The first messages after one. Slack gives the newest messages of a time range first, so each range is read whole. */
+async function following(commands: Commands, ref: SlackRef, count: number): Promise<SlackMessage[]> {
+  let found: SlackMessage[] = []
+  const sent = Date.parse(slackTime(ref.ts))
+  for (const [index, ms] of AFTER_MS.entries()) {
+    // The range before already reached the present.
+    if (index && sent + AFTER_MS[index - 1]! > Date.now()) break
+    found = (await slackPages(commands, 'conversations.history', { channel: ref.channelId, oldest: ref.ts, latest: slackTs(new Date(sent + ms).toISOString()) }))
+      .filter(message => Number(message.ts) > Number(ref.ts))
+    if (found.length >= count) break
+  }
+  return found.slice(0, count)
+}
 /** Reads channel messages around the message (up to `before` before it and `after` in the day after), then pages of ten older ones. */
 async function channelAround(commands: Commands, ref: SlackRef, cursor: string | undefined, before = 5, after = 5): Promise<SlackView> {
   const channel = { channel: ref.channelId }
   const earlier = await slackPage(commands, 'conversations.history', { ...channel, latest: ref.ts, inclusive: true, limit: cursor ? 10 : before + 1, cursor })
-  const later = cursor || !after ? [] : (await slackPage(commands, 'conversations.history', { ...channel, oldest: ref.ts,
-    latest: slackTs(new Date(Date.parse(slackTime(ref.ts)) + AFTER_MS).toISOString()), limit: 200 })).messages
-    .filter(message => Number(message.ts) > Number(ref.ts)).sort((a, b) => Number(a.ts) - Number(b.ts)).slice(0, after)
+  const later = cursor || !after ? [] : await following(commands, ref, after)
   const messages = [...earlier.messages.sort((a, b) => Number(a.ts) - Number(b.ts)), ...later]
   return { status: 'available', messages: await views(commands, ref, messages), next_resource: nextOf(ref, 'around', earlier.next) }
 }

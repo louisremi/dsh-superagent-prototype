@@ -31,7 +31,7 @@ export async function main([tokenFile = '', command, ...args]: string[], print: 
     const token = await readToken(tokenFile, 'bot')
     const { file } = await slackCall(token, 'files.info', { file: id }) as { file?: { url_private?: string; is_external?: boolean; mimetype?: string } }
     if (!file?.url_private || file.is_external) throw new Error('This file is not hosted by Slack, so it is not downloaded')
-    const data = await slackDownload(token, file.url_private, DOWNLOAD_MAX)
+    const data = await slackDownload(token, file.url_private, DOWNLOAD_MAX, undefined, file.mimetype)
     // `wx` refuses to replace a file that exists.
     await writeFile(resolve(path), data, { flag: 'wx' })
     print(JSON.stringify({ path: resolve(path), bytes: data.byteLength, mimetype: file.mimetype }))

@@ -16,6 +16,9 @@ export class SlackError extends Error {
     super(`Slack ${method} failed: ${code}${needed ? ` (needs the scope ${needed})` : ''}`)
   }
 }
+/** Whether a failed call may succeed later: Slack was not reached, was busy, or failed on its side. Slack's other codes are final. */
+export const slackOutage = (error: unknown): boolean => !(error instanceof SlackError)
+  || /^HTTP 5\d\d$|^(ratelimited|internal_error|fatal_error|service_unavailable|request_timeout)$/.test(error.code)
 /**
  * Reads a token file. Refuses a token of another kind, such as a user token (`xoxp-…`), which would act as that person.
  * @throws an error that names the file and never its content.
@@ -52,9 +55,10 @@ export async function slackCall(token: string, method: string, params: Record<st
 }
 /**
  * Downloads a file Slack hosts, up to `maxBytes`. A remote file's `url_private` may point to any host, so a URL outside
- * files.slack.com is refused before the token is attached, and redirects are not followed.
+ * files.slack.com is refused before the token is attached, and redirects are not followed. An HTML answer is Slack's sign-in page,
+ * unless `mimetype`, as `files.info` gives it, says that the file is HTML itself.
  */
-export async function slackDownload(token: string, url: string, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
+export async function slackDownload(token: string, url: string, maxBytes: number, signal?: AbortSignal, mimetype?: string | null): Promise<Buffer> {
   const { protocol, host } = new URL(url)
   if (protocol !== 'https:' || host !== 'files.slack.com') throw new Error('This file is not hosted by Slack, so it is not downloaded')
   const timeout = AbortSignal.timeout(TIMEOUT_MS)
@@ -62,7 +66,7 @@ export async function slackDownload(token: string, url: string, maxBytes: number
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
   const refused = async (reason: string): Promise<never> => { await response.body?.cancel(); throw new Error(reason) }
   // Slack answers a token that may not read files with its sign-in page, or a redirect to it.
-  const signIn = (response.status >= 300 && response.status < 400) || (response.headers.get('content-type') ?? '').startsWith('text/html')
+  const signIn = (response.status >= 300 && response.status < 400) || (mimetype !== 'text/html' && (response.headers.get('content-type') ?? '').startsWith('text/html'))
   if (signIn) return refused('Slack did not return the file; the bot needs the scope files:read')
   if (!response.ok || !response.body) return refused(`Slack file download failed: HTTP ${response.status}`)
   const chunks: Uint8Array[] = []

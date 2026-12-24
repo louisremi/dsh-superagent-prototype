@@ -42,8 +42,11 @@ export function conversations(channels: Record<string, Record<string, unknown>[]
       && (!params.latest || at < Number(params.latest) || (inclusive && at === Number(params.latest)))
   }
   return {
-    'conversations.history': params => ({ has_more: false, messages: (channels[params.channel!] ?? [])
-      .filter(message => !message.thread_ts || message.thread_ts === message.ts).filter(within(params)).reverse().slice(0, Number(params.limit)) }),
+    'conversations.history': params => {
+      const found = (channels[params.channel!] ?? []).filter(message => !message.thread_ts || message.thread_ts === message.ts).filter(within(params)).reverse()
+      const from = Number(params.cursor ?? 0), end = from + Number(params.limit)
+      return { messages: found.slice(from, end), has_more: end < found.length, ...end < found.length ? { response_metadata: { next_cursor: String(end) } } : {} }
+    },
     'conversations.replies': params => {
       const thread = (channels[params.channel!] ?? []).filter(message => message.ts === params.ts || message.thread_ts === params.ts)
       return thread.length ? { has_more: false, messages: thread.filter(message => message.ts === params.ts || within(params)(message)) } : { error: 'thread_not_found' }
