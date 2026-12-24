@@ -12,11 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- **Main Session model catalog on DSH 0.2.3+:** `orchestrator_read` for `models` and `models/<provider>` (`src/app/resources.ts`) now reads the host model catalog from `modelController.catalog()` on DSH 0.2.3+ (sharing `modelCatalog()` in `src/app/role-models.ts` with `GET /orchestrator/api/models`), falling back to `sessionController.modelCatalog()` on older hosts ([#27](https://github.com/louisremi/dsh-superagent-prototype/issues/27)).
+- **Main Session model catalog on DSH 0.2.3+:** `orchestrator_read` for `models` and `models/<provider>` (`src/app/resources.ts`) now reads the host model catalog from `modelController.catalog()` on DSH 0.2.3+ (sharing `modelCatalog()` in `src/app/role-models.ts` with `GET /orchestrator/api/models`), falling back to `sessionController.modelCatalog()` on older hosts ([#27](https://github.com/louisremi/dsh-superagent-prototype/issues/27), [#30](https://github.com/louisremi/dsh-superagent-prototype/pull/30), [`659e5de`](https://github.com/louisremi/dsh-superagent-prototype/commit/659e5de)).
 
 ### Build & Compatibility
 
-- **DSH 0.4.0 support:** Widen `engines.dsh` in `package.json` to include `^0.4.0-alpha.1` and adapt host integrations for DSH 0.4 while preserving DSH 0.2–0.3 compatibility: use `waitForTreeWork`, `listDescendants`, and `interrupt` in `src/executor/background.ts` (avoiding `drainDescendants`, which closes future subagent admission on a live worker Session); read worker transcripts from `sessionPersistence` when `sessionController.inspect()` is absent (`src/app/resources.ts`); seed per-role models via `agent.model.select()` instead of mutating routes inside the deprecated `agent/request` hook (`src/app/role-models.ts`); and guard an unbound `webServer.port` in `src/app/http.ts`.
+- **DSH 0.4.0 support:** Widen `engines.dsh` in `package.json` to include `^0.4.0-alpha.1` and adapt host integrations for DSH 0.4 while preserving DSH 0.2–0.3 compatibility: use `waitForTreeWork`, `listDescendants`, and `interrupt` in `src/executor/background.ts` (avoiding `drainDescendants`, which closes future subagent admission on a live worker Session); read worker transcripts from `sessionPersistence` when `sessionController.inspect()` is absent (`src/app/resources.ts`); seed per-role models via `agent.model.select()` instead of mutating routes inside the deprecated `agent/request` hook (`src/app/role-models.ts`); and guard an unbound `webServer.port` in `src/app/http.ts` ([#30](https://github.com/louisremi/dsh-superagent-prototype/pull/30), [`659e5de`](https://github.com/louisremi/dsh-superagent-prototype/commit/659e5de)).
 
 ## [v0.1.0-augmented.6] - 2026-12-17
 
