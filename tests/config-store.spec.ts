@@ -112,7 +112,9 @@ describe('ConfigStore and loadConfigDir', () => {
     expect(loadConfigDir(dir).settings.executor.selfReviewRounds).toBe(0)
     writeFileSync(path, 'maxWorkers: 2\n')
     expect(loadConfigDir(dir).settings.executor.selfReviewRounds).toBe(3)
-    writeFileSync(path, 'selfReviewRounds: 4\n')
+    writeFileSync(path, 'selfReviewRounds: 5\n')
+    expect(loadConfigDir(dir).settings.executor.selfReviewRounds).toBe(5)
+    writeFileSync(path, 'selfReviewRounds: 6\n')
     expect(() => loadConfigDir(dir)).toThrow(/selfReviewRounds/)
   })
 

@@ -82,7 +82,7 @@ These wrappers and directories establish defaults, not a security boundary. A wo
 
 ## Self-review
 
-Before it reports `ready`, an Executor that changed code has the change reviewed by a reviewer that does not share its context. `selfReviewRounds` in the Execution settings limits the rounds per pull request, from 0 to 3; the default is 3, and 0 turns the review off.
+Before it reports `ready`, an Executor that changed code has the change reviewed by a reviewer that does not share its context. `selfReviewRounds` in the Execution settings limits the rounds per pull request, from 0 to 5; the default is 3, and 0 turns the review off.
 
 1. The Executor opens its pull request as a draft, or normally where the repository refuses drafts.
 2. Each round is a new run of `ocr review` ([OpenCodeReview](https://github.com/alibaba/open-code-review)) with the model configured for it, given the original request and the base and head commits.
