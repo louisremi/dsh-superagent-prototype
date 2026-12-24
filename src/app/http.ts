@@ -256,7 +256,8 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
     ctx.webServer.register({ kind: 'prefix', path: '/orchestrator', handler: async (req, res, peer?: { principal: { kind: string } }) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       if (!url.pathname.startsWith('/orchestrator/api/')) { res.writeHead(404); res.end(); return }
-      if (!sameOrigin(req, ctx.webServer.port)) { json(res, 403, { error: 'Same-origin management request required' }); return }
+      const port = ctx.webServer.port
+      if (port === undefined || !sameOrigin(req, port)) { json(res, 403, { error: 'Same-origin management request required' }); return }
       if (peer) {
         // DSH 0.2.3+ admits the request and passes its signed-in Peer: only the owner manages the orchestrator.
         if (peer.principal.kind !== 'owner') { json(res, 403, { error: 'DSH owner required' }); return }

@@ -63,3 +63,24 @@ it('inherits the host when unset and fails unavailable routes before recording a
   await expect(initializeRoleModel(ctx, agent, { provider: 'unknown', model: 'x' })).rejects.toThrow('unknown provider')
   expect(agent.session.snapshotEvents().some(event => event.type === 'model/selection')).toBe(false)
 })
+
+it('uses agent.model.select() on DSH 0.4+ without installing deprecated agent/request overrides', async () => {
+  const ctx = new Context(); contexts.push(ctx); await ctx.plugin(SystemPrompt)
+  const resolve = vi.fn(async value => value)
+  const flush = vi.fn(async () => {})
+  ctx.reflect.provide('llm', { resolveCallConfig: resolve })
+  ctx.reflect.provide('sessionPersistence', { flush })
+  const session = Session.create(SessionId('role-model-040'))
+  const select = vi.fn((selection: ModelSelection) => { session.append('model/selection', selection) })
+  const agent = { ctx, session, model: { select } } as unknown as Agent
+  await initializeRoleModel(ctx, agent, { provider: 'worker-provider', model: 'worker-model', reasoningEffort: 'high' })
+  expect(select).toHaveBeenCalledWith({ provider: 'worker-provider', model: 'worker-model', reasoningEffort: ReasoningEffortId('high') })
+  expect(flush).toHaveBeenCalledOnce()
+  // No agent/request listener should mutate the prepared step's provider/model/effort.
+  const fixed = { provider: 'step-provider', model: 'step-model' }
+  const proposed = await agentEvents(ctx, agent).waterfall('agent/request', { turn: 1, step: 1, signal: new AbortController().signal }, async () => fixed)
+  expect(proposed).toEqual(fixed)
+  // Subsequent initialization on the same session is a no-op once model/selection exists.
+  await initializeRoleModel(ctx, agent, { provider: 'other', model: 'other' })
+  expect(select).toHaveBeenCalledTimes(1)
+})

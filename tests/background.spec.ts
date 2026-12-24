@@ -75,3 +75,59 @@ it('gives up a release of subagents that does not end within 10 seconds, and can
   } finally { vi.useRealTimers() }
   expect(agent.cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: false })
 })
+
+it('uses DSH 0.4+ waitForTreeWork, listDescendants, and interrupt without calling drainDescendants', async () => {
+  const jobs = jobRegistry()
+  const worker = { id: 'worker-t4', status: 'idle', whenIdle: async () => {}, inbox: { nextTurn: [], nextStep: [] }, cancel: vi.fn() } as unknown as
+    Agent & { status: string; cancel: ReturnType<typeof vi.fn> }
+  const parkedChild = { id: 'child-local', status: 'idle', inbox: { nextTurn: [{ id: 'm1' }], nextStep: [] }, cancel: vi.fn() } as unknown as
+    Agent & { cancel: ReturnType<typeof vi.fn> }
+  let settled!: () => void
+  const treeWork = new Promise<boolean>(resolve => { settled = () => resolve(true) })
+  const subagents = {
+    waitForTreeWork: vi.fn(() => treeWork),
+    listDescendants: vi.fn(async () => [
+      { kind: 'child', id: 'child-local', activity: 'running' },
+      { kind: 'child', id: 'child-external', activity: 'running' },
+      { kind: 'child', id: 'child-done', activity: 'inactive' },
+      { kind: 'diagnostic', id: 'child-corrupt', reason: 'corrupt' },
+    ]),
+    interrupt: vi.fn((id: string) => { if (id === 'child-external') settled() }),
+    drainDescendants: vi.fn(async () => {}),
+  }
+  const agents = new Map<string, Agent>([[worker.id, worker], [parkedChild.id, parkedChild]])
+  const services: Record<string, unknown> = { jobs: jobs.service, subagents }
+  const ctx = { get: (name: string) => services[name], agents: { get: (id: string) => agents.get(id) } } as unknown as Context
+
+  await stopSubagents(ctx, worker)
+  expect(subagents.listDescendants).toHaveBeenCalledWith('worker-t4')
+  expect(subagents.interrupt).toHaveBeenCalledTimes(2)
+  expect(subagents.interrupt).toHaveBeenCalledWith('child-local', { kind: 'user' })
+  expect(subagents.interrupt).toHaveBeenCalledWith('child-external', { kind: 'user' })
+  expect(parkedChild.cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: false })
+  expect(subagents.waitForTreeWork).toHaveBeenCalledWith(worker)
+  expect(subagents.drainDescendants).not.toHaveBeenCalled()
+  expect(worker.cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: false })
+})
+
+it('does not cancel the worker on DSH 0.4+ when all listed descendants are already inactive', async () => {
+  const jobs = jobRegistry()
+  const worker = { id: 'worker-t5', status: 'idle', whenIdle: async () => {}, inbox: { nextTurn: [], nextStep: [] }, cancel: vi.fn() } as unknown as
+    Agent & { cancel: ReturnType<typeof vi.fn> }
+  const subagents = {
+    waitForTreeWork: vi.fn(async () => false),
+    listDescendants: vi.fn(async () => [
+      { kind: 'child', id: 'child-ended', activity: 'inactive' },
+      { kind: 'diagnostic', id: 'child-diag', reason: 'unavailable' },
+    ]),
+    interrupt: vi.fn(),
+  }
+  const services: Record<string, unknown> = { jobs: jobs.service, subagents }
+  const ctx = { get: (name: string) => services[name], agents: { get: () => undefined } } as unknown as Context
+
+  await stopSubagents(ctx, worker)
+  expect(subagents.interrupt).not.toHaveBeenCalled()
+  expect(worker.cancel).not.toHaveBeenCalled()
+  expect(await untilQuiet(ctx, worker, new AbortController().signal)).toBe(true)
+  expect(subagents.waitForTreeWork).toHaveBeenCalledWith(worker)
+})

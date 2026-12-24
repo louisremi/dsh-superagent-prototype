@@ -489,3 +489,38 @@ it('gives a worker the other messages of the request its ticket was accepted fro
   expect(page).toMatchObject({ batch: [{ trigger_id: other, read: `trigger/${other}` }] })
   expect(await h.runTool(`worker-${ticket.id}`, 'orchestrator_read', { resource: `trigger/${other}` })).toMatchObject({ trigger_id: other })
 })
+
+it('reads models from modelController.catalog() on DSH 0.2.3+ when sessionController.modelCatalog is absent', async () => {
+  const models = [{ id: 'm1', name: 'One' }, { id: 'm2', name: 'Two' }]
+  const catalog = { default: { provider: 'p', model: 'm1' }, groups: [{ id: 'p', name: 'Provider', models }], failures: [] }
+  delete (h.controller as Record<string, unknown>).modelCatalog
+  h.ctx.reflect.provide('modelController', { catalog: vi.fn(async () => catalog) })
+  expect(await read('models')).toMatchObject({ default: catalog.default, providers: [{ id: 'p', count: 2, read: 'models/p' }] })
+  expect(await read('models/p', { limit: 1 })).toEqual({ items: [models[0]], next_offset: 1 })
+})
+
+it('reads worker transcripts from sessionPersistence on DSH 0.4+ when sessionController.inspect is absent', async () => {
+  const { ticket } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  delete (h.controller as Record<string, unknown>).inspect
+  const stored = [
+    { type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'First prompt' }] } },
+    { type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: 'Done fixing.' }] } } },
+  ]
+  const readPage = vi.fn(async (offset: number) => ({ events: offset === 0 ? [stored[0]] : offset === 1 ? [stored[1]] : [] }))
+  const close = vi.fn(async () => {})
+  const persistence = h.ctx.sessionPersistence as unknown as { flush: ReturnType<typeof vi.fn>; open: ReturnType<typeof vi.fn> }
+  persistence.flush.mockClear()
+  persistence.open.mockResolvedValueOnce({ read: readPage, [Symbol.asyncDispose]: close })
+  const transcript = (await read(`ticket/${ticket.id}/transcript`) as { text: string }).text
+    .split('\n').map(line => JSON.parse(line) as { type: string; preview: string; read: string })
+  expect(persistence.flush).toHaveBeenCalledTimes(1)
+  expect(persistence.open).toHaveBeenCalledWith(`worker-${ticket.id}`, 'read')
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(transcript).toEqual([
+    expect.objectContaining({ type: 'assistant/message', preview: 'Done fixing.', read: `ticket/${ticket.id}/message/1` }),
+    expect.objectContaining({ type: 'user/message', preview: 'First prompt', read: `ticket/${ticket.id}/message/0` }),
+  ])
+  persistence.open.mockResolvedValueOnce({ read: readPage, [Symbol.asyncDispose]: close })
+  const message = JSON.parse((await read(`ticket/${ticket.id}/message/1`) as { text: string }).text) as { type: string; message: { role: string } }
+  expect(message).toMatchObject({ type: 'assistant/message', message: { role: 'assistant' } })
+})

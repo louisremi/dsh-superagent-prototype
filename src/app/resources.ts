@@ -1,5 +1,6 @@
 /** Serves paginated context resources to orchestrator_read so large bodies stay out of model prompts until requested. */
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-session-persistence'
 import { UserError, key, latestReport, reached, runningAssignment, threadKey, type Ticket, type Trigger } from '../core/index.ts'
 import { allowedSender } from '../policy.ts'
 import { batchOf, inputMessage, triggerMessage, workerSessionId } from '../executor/dsh.ts'
@@ -15,6 +16,7 @@ import { builtInParts, defaultPrompts } from './prompts.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Commands } from '../infra/commands.ts'
 import type { Prompts } from './prompts.ts'
+import { modelCatalog } from './role-models.ts'
 import type { Sessions } from './sessions.ts'
 import type { Settings } from './settings.ts'
 import { KV } from '../kv.ts'
@@ -110,8 +112,21 @@ async function sourcePage(read: Read, source: string, fetch: () => Promise<unkno
 const THREAD_DECISIONS = 5
 const triggerLine = (trigger: Trigger) => ({ trigger_id: trigger.id, actor: trigger.actor.id, human: trigger.human, at: trigger.at,
   preview: preview(trigger.text), chars: trigger.text.length, read: `trigger/${trigger.id}` })
-async function transcript(host: ResourceHost, ticketId: string) {
-  return (await host.context.sessionController.inspect(workerSessionId(ticketId) as SessionId)).events
+async function transcript(host: ResourceHost, ticketId: string): Promise<readonly SessionEvent[]> {
+  const sessionId = workerSessionId(ticketId) as SessionId
+  const controller = host.context.sessionController as { inspect?: (id: SessionId) => Promise<{ events: readonly SessionEvent[] }> }
+  if (typeof controller.inspect === 'function') return (await controller.inspect(sessionId)).events
+  // DSH 0.4+ removed `sessionController.inspect()`; read the flushed event log directly from `sessionPersistence`.
+  await host.context.sessionPersistence.flush()
+  await using handle = await host.context.sessionPersistence.open(sessionId, 'read')
+  const events: SessionEvent[] = []
+  for (let offset = 0; ; ) {
+    const page = await handle.read(offset, 512)
+    if (!page.events.length) break
+    events.push(...page.events)
+    offset += page.events.length
+  }
+  return events
 }
 
 const ROUTES: readonly Route[] = [
@@ -189,13 +204,13 @@ const ROUTES: readonly Route[] = [
     return text(read, body)
   }],
   ['models', async read => {
-    const host = main(read), catalog = await host.context.sessionController.modelCatalog(), settings = host.store.settings()
+    const host = main(read), catalog = await modelCatalog(host.context), settings = host.store.settings()
     const roles = { orchestrator: settings.eval.model, worker: settings.executor.model }
     return { default: catalog.default, roles, failures: catalog.failures,
       providers: catalog.groups.map(group => ({ id: group.id, name: group.name, count: group.models.length, read: `models/${group.id}` })) }
   }],
   ['models/', async read => {
-    const models = (await main(read).context.sessionController.modelCatalog()).groups.find(group => group.id === read.rest)?.models
+    const models = (await modelCatalog(main(read).context)).groups.find(group => group.id === read.rest)?.models
     if (!models) throw new Error('Unknown model provider')
     return list(read, (offset, count) => models.slice(offset, offset + count))
   }],

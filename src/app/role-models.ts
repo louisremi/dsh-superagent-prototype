@@ -1,8 +1,17 @@
 /** Resolves and seeds per-role default models on newly created sessions without mutating the global DSH default. */
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-api-session-controller'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { RoleModel } from '../policy.ts'
+
+/** Read the host model catalog via DSH 0.2.3+'s `modelController.catalog()`, falling back to `sessionController.modelCatalog()`. */
+export function modelCatalog(ctx: Context): Promise<ModelCatalog> {
+  const controller = ctx.get('modelController' as never) as { catalog?: () => Promise<ModelCatalog> } | undefined
+  if (typeof controller?.catalog === 'function') return controller.catalog()
+  return ctx.sessionController.modelCatalog()
+}
 
 /** Resolve a configured route through the live provider; catalog membership is not a restriction. */
 export async function resolveRoleModel(ctx: Context, model: RoleModel): Promise<ModelSelection> {
@@ -16,7 +25,15 @@ export async function initializeRoleModel(ctx: Context, agent: Agent, model: Rol
   if (!model) return
   if (agent.session.requestHeader() || agent.session.snapshotEvents().some(event => event.type === 'model/selection')) return
   const selected = await resolveRoleModel(ctx, model)
-  // Avoid selectModel because it mutates the global DSH default; inject the selection for the initial request only.
+  // DSH 0.2.1-alpha.4+ / 0.4+ provides Session-local selection on `agent.model` (without mutating the global default) and
+  // rejects provider/model/effort changes in the deprecated `agent/request` hook.
+  const agentModel = (agent as Agent & { model?: { select?: (selection: Readonly<ModelSelection>) => void } }).model
+  if (typeof agentModel?.select === 'function') {
+    agentModel.select(selected)
+    await ctx.sessionPersistence.flush()
+    return
+  }
+  // Older hosts without `agent.model`: avoid selectModel because it mutates the global DSH default; inject the selection for the initial request only.
   agent.session.append('model/selection', selected)
   let initial = true
   let assembled: ModelSelection | undefined
