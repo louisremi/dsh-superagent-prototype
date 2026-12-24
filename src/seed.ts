@@ -421,7 +421,7 @@ export function writeSeedDatabase(dbPath: string, plan: SeedPlan, configDir?: st
   return targetDir
 }
 
-/** Scaffold a fresh default configuration folder (`eval.yaml`, `executor.yaml`, `policy.yaml`, `sources/github.yaml`, `prompts/*.md`). */
+/** Scaffold a fresh default configuration folder (`eval.yaml`, `executor.yaml`, `policy.yaml`, `sources/github.yaml`); without prompt files, every prompt follows the built-in text. */
 export function initConfigDir(configDir: string, options: { force?: boolean } = {}): string {
   const targetDir = resolve(configDir)
   if (!options.force && hasConfigFiles(targetDir)) {

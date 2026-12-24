@@ -1,5 +1,5 @@
 /** Concurrency, retry, and validation tests for settings saves, pause toggling, and policy synchronization. */
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { UserError } from '../src/core/index.ts'
@@ -130,10 +130,10 @@ it('saves nothing when a save\'s effects cannot be recorded or its shims written
   const file = join(store.config!.dir, 'executor.yaml'), scope = join(store.config!.dir, 'prompts', 'scope.md')
   const executor = store.settings().executor, revision = store.blockRevision('executor')
   const value = { ...executor, blockedCommands: ['personal-gh'] }
-  const before = [readFileSync(file, 'utf8'), readFileSync(scope, 'utf8')]
+  const before = readFileSync(file, 'utf8')
   const shims = vi.spyOn(Setup.prototype, 'blockCommands')
   const unchanged = () => {
-    expect([readFileSync(file, 'utf8'), readFileSync(scope, 'utf8')]).toEqual(before)
+    expect([readFileSync(file, 'utf8'), existsSync(scope)]).toEqual([before, false])
     expect([store.settings().executor, store.blockRevision('executor')]).toEqual([executor, revision])
   }
   vi.spyOn(store, 'markApplied').mockImplementationOnce(() => { throw new Error('database or disk is full') })

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -249,7 +249,8 @@ describe('writeSeedDatabase, initConfigDir, exportFromDatabase and CLI', () => {
     expect(configDir).toBe(join(dir, 'config'))
     expect(existsSync(join(configDir, 'policy.yaml'))).toBe(true)
     expect(existsSync(join(configDir, 'sources', 'github.yaml'))).toBe(true)
-    expect(existsSync(join(configDir, 'prompts', 'delivery.md'))).toBe(true)
+    // Only the section the commit author goes into.
+    expect(readdirSync(join(configDir, 'prompts'))).toEqual(['delivery.md'])
 
     const config = new ConfigStore(configDir)
     const store = new Store(db, () => {}, config)
@@ -393,7 +394,8 @@ describe('writeSeedDatabase, initConfigDir, exportFromDatabase and CLI', () => {
       { env: { PATH: process.env.PATH } },
     )
     expect(existsSync(join(initDir, 'policy.yaml'))).toBe(true)
-    expect(existsSync(join(initDir, 'prompts', 'communication.md'))).toBe(true)
+    // The team sections follow the built-in text until the team writes its own.
+    expect(existsSync(join(initDir, 'prompts'))).toBe(false)
 
     // Verify writeConfigDir round-trip works cleanly via CLI --export as well.
     const exportDir = join(dir, 'exported-cli')

@@ -4,7 +4,7 @@ This document explains what the agents read, what a team can edit, and when chan
 
 ## What a team writes
 
-A team can edit three team sections, add skills, and override every built-in system-prompt part. Most defaults live under `prompts/` and `skills/`. Tool descriptions, notices and cards remain in code and cannot be edited through prompt settings.
+A team can edit three team sections, add skills, and override every built-in system-prompt part. What it does not edit follows the built-in text, in later versions too. Most defaults live under `prompts/` and `skills/`. Tool descriptions, notices and cards remain in code and cannot be edited through prompt settings.
 
 | Section | Holds |
 | --- | --- |
@@ -37,7 +37,7 @@ Editing a part changes the instructions the model receives. It does not change t
 
 On an explicit human request, the main Session can also save overrides with `orchestrator_prompts_save`. If a save omits an override's `base`, it keeps the saved base. A removed part already present in the saved configuration is kept, unused; any other unknown part is refused.
 
-An override records which built-in text it was based on. Upgrades preserve the team's text. If the default changes, the panel marks the part **Default updated** and shows the difference beside the team's text. The team can keep its text, use the new default or edit it. Parts without overrides automatically follow new defaults.
+An override records which built-in text it was based on. Updates preserve the team's text. If the default changes, the panel marks the part **Default updated** and compares the team's text with the new default. The team can keep its text, use the new default or edit it. Parts without overrides automatically follow new defaults. An edited team section records no such base, so the panel marks it **Changed** and does not tell when its default changes. The Upgrade section of 006 Deployment lists what to review.
 
 The main Session can read affected part names in `orchestrator_read prompts`, under `default_changed`.
 
@@ -90,9 +90,9 @@ These apply [000 Philosophy](000-philosophy.md) to the agents:
 
 ## Files and saves
 
-- Prompts live as Markdown files under `<configDir>/prompts/`: `communication.md`, `scope.md`, `delivery.md`, optional `skills/<name>.md`, and optional `overrides/<part>.md` (with optional YAML frontmatter recording `base`).
+- Prompts live as Markdown files under `<configDir>/prompts/`: `communication.md`, `scope.md` and `delivery.md` for the team sections, `skills/<name>.md`, and `overrides/<part>.md` (with optional YAML frontmatter recording `base`). All of them are optional: a team section or built-in part without a file follows the built-in text. An empty team section file leaves that section out of the prompts.
 - Panel saves write those files atomically and advance a revision that survives restarts, so conflicting edits are refused without discarding the draft. An edit to the files while `dsh-superagent` is stopped advances it too, and the main Session is told. While it runs, a panel save over prompt files edited since startup is refused: restart to load them first. When `configReadOnly` is enabled (or `configDir` is not writable), prompt editing is disabled in the panel; edit the Markdown files directly and restart `dsh-superagent`.
 - Sessions read the active prompt configuration on every model request, including later steps in the same turn. Saving does not restart, cancel or wake a Session.
-- The deployment sets a total size limit, including overrides. Validation refuses unknown keys, reserved built-in skill names, overrides of unknown parts and missing template placeholders. It never silently truncates text. An override identical to the default is removed (and its override file deleted) so the part follows future defaults.
+- The deployment sets a total size limit, including overrides. Validation refuses unknown keys, reserved built-in skill names, overrides of unknown parts and missing template placeholders. It never silently truncates text. A team section or override identical to the default gets no file, and a save deletes the one it had, so the text follows future defaults.
 - An override file that lacks a placeholder of its template, such as one a later version added, still loads and is used as it is. Startup logs a warning that names the file and the placeholder, and saving prompts in the panel is refused until the part has it.
 - An override file whose name matches no built-in part, misspelled or left from an earlier version, is not used. Startup logs a warning that names it, the panel lists it, and saves leave the file alone: rename or delete it, then restart.

@@ -224,7 +224,7 @@ A Policy-version change calculates `policyEffects`, records which Tickets were n
 
 ### Prompts
 
-`Prompts` (`src/app/prompts.ts`) holds the one configuration of the config folder, through `ConfigStore`. `current` reads it with its revision; `validate`, `preview` and `save(value, baseRevision, source)` check and save it. `compose` and `skills` build Session text.
+`Prompts` (`src/app/prompts.ts`) holds the one configuration of the config folder, through `ConfigStore`, where a team section without a file has the built-in text. `current` reads it with its revision; `validate`, `preview` and `save(value, baseRevision, source)` check and save it. `compose` and `skills` build Session text.
 
 `builtInParts` lists override keys, roles, default text and required template placeholders. Each override stores team `text` and a `base`: the `builtInBase` key of its original default. `defaultChanged` reports the overrides whose default changed since, and those of removed parts.
 

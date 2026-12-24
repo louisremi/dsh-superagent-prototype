@@ -15,7 +15,7 @@ import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, SettingsSch
 import { feishuKind } from '../sources/feishu.ts'
 import { githubKind } from '../sources/github.ts'
 import type { SourceKind } from '../sources/kind.ts'
-import { PromptConfigSchema, SKILL_NAME, TEAM_SECTIONS, builtInPart, missingPlaceholders, type PromptConfig } from './prompts.ts'
+import { PromptConfigSchema, SKILL_NAME, TEAM_SECTIONS, builtInPart, defaultPrompts, missingPlaceholders, type PromptConfig, type TeamSection } from './prompts.ts'
 
 /** Why configuration writes are disabled, or `null` when writable. */
 export type ReadOnlyReason = 'configured' | 'unwritable'
@@ -237,12 +237,17 @@ function listFiles(dir: string, pattern: RegExp, nested = false, above: readonly
     return stats.isFile() && pattern.test(name) ? [name] : []
   })
 }
+/** Refuse a symlink that names nothing, where a missing file or folder would mean the default. */
+function refuseDangling(path: string): void {
+  if (lstatSync(path, { throwIfNoEntry: false }) && !existsSync(path)) throw new Error(`${path} is a symlink to a file that does not exist`)
+}
+const sectionOf = (dir: string, section: TeamSection) => join(dir, 'prompts', `${section}.md`)
 const skillsOf = (dir: string) => join(dir, 'prompts', 'skills'), overridesOf = (dir: string) => join(dir, 'prompts', 'overrides')
 
 /** The files that hold a settings block, `<stem>.yaml` or `<stem>.yml`, or, for `prompts`, every prompt file. */
 function filesOf(dir: string, name: ConfigPart): string[] {
   if (name === 'prompts') {
-    return [...TEAM_SECTIONS.map(section => join(dir, 'prompts', `${section}.md`)),
+    return [...TEAM_SECTIONS.map(section => sectionOf(dir, section)),
       ...listFiles(skillsOf(dir), MARKDOWN_FILE).map(file => join(skillsOf(dir), file)),
       ...listFiles(overridesOf(dir), MARKDOWN_FILE, true).map(file => join(overridesOf(dir), file))].filter(path => existsSync(path))
   }
@@ -403,9 +408,10 @@ export function canonicalSettings(settings: ConfigSettings): ConfigSettings {
   return canonical
 }
 
-/** Read and validate the team sections, skills and overrides under `<dir>/prompts`. */
+/** Read and validate the team sections, skills and overrides under `<dir>/prompts`; a section without a file takes the built-in text. */
 function readPrompts(dir: string): PromptConfig {
-  const promptsDir = join(dir, 'prompts')
+  const promptsDir = join(dir, 'prompts'), defaults = defaultPrompts()
+  for (const path of [promptsDir, skillsOf(dir), overridesOf(dir)]) refuseDangling(path)
   const skills: Record<string, string> = {}
   for (const file of listFiles(skillsOf(dir), MARKDOWN_FILE)) {
     const name = file.slice(0, -3)
@@ -419,16 +425,20 @@ function readPrompts(dir: string): PromptConfig {
     if (builtInPart(partKey) && !parsed.text.trim()) throw new Error(`Invalid prompt override (${path}): part "${partKey}" cannot be empty`)
     overrides[partKey] = parsed
   }
-  const section = (name: typeof TEAM_SECTIONS[number]) => readMarkdown(join(promptsDir, `${name}.md`))
+  const section = (name: TeamSection) => {
+    const path = sectionOf(dir, name)
+    refuseDangling(path)
+    return existsSync(path) ? readMarkdown(path) : defaults[name]
+  }
   return parseZod(PromptConfigSchema, { communication: section('communication'), scope: section('scope'), delivery: section('delivery'), skills,
     ...(Object.keys(overrides).length ? { overrides } : {}) }, 'prompts', promptsDir)
 }
 
 /**
  * Load and strictly validate all settings and prompts from `dir`.
- * Requires `dir` and all core files (`eval.yaml`, `executor.yaml`, `policy.yaml`, `sources/github.yaml`,
- * `prompts/communication.md`, `prompts/scope.md`, `prompts/delivery.md`) to exist; optional files (`sources/feishu.yaml`,
- * other `sources/<id>.yaml`, `prompts/skills/*.md`, `prompts/overrides/**\/*.md`) are loaded when present.
+ * Requires `dir` and all core files (`eval.yaml`, `executor.yaml`, `policy.yaml`, `sources/github.yaml`) to exist; optional
+ * files (`sources/feishu.yaml`, other `sources/<id>.yaml`, and `communication.md`, `scope.md`, `delivery.md`, `skills/*.md` and
+ * `overrides/**\/*.md` in `prompts/`) are loaded when present.
  * Any of them may be a symlink. Unrelated files such as `.git/` or `README.md` are ignored.
  */
 export function loadConfigDir(dir: string): { settings: ConfigSettings; prompts: PromptConfig } {
@@ -439,8 +449,7 @@ export function loadConfigDir(dir: string): { settings: ConfigSettings; prompts:
   const paths = { eval: resolveYamlPath(dir, 'eval'), executor: resolveYamlPath(dir, 'executor'), policy: resolveYamlPath(dir, 'policy'),
     github: resolveYamlPath(sourcesDir, 'github') }
   const missing = [...(['eval', 'executor', 'policy'] as const).filter(name => !paths[name]).map(name => `${name}.yaml`),
-    ...paths.github ? [] : ['sources/github.yaml'],
-    ...TEAM_SECTIONS.filter(section => !statSync(join(dir, 'prompts', `${section}.md`), { throwIfNoEntry: false })?.isFile()).map(section => `prompts/${section}.md`)]
+    ...paths.github ? [] : ['sources/github.yaml']]
   if (missing.length) {
     throw new Error(`Configuration directory ${dir} is missing required file(s): ${missing.join(', ')}. Run "node lib/seed.js --init ${dir}" or "node lib/seed.js --export <db-path> --config-dir ${dir}".`)
   }
@@ -471,20 +480,25 @@ function blockChange(dir: string, block: SettingsBlock, settings: ConfigSettings
   return { path: block.startsWith('source:') ? writableYamlPath(join(dir, 'sources'), block.slice('source:'.length)) : writableYamlPath(dir, block), content }
 }
 
-/** The prompt files of `config`: `communication`, `scope`, `delivery`, `skills` and `overrides`. */
+/**
+ * The prompt files of `config`: `skills`, `overrides`, and those of `communication`, `scope` and `delivery` that differ from
+ * the built-in text. The others get no file, so they follow the built-in text of later versions.
+ */
 function promptChanges(dir: string, config: PromptConfig): FileChange[] {
   const override = (part: string) => {
     if (!OVERRIDE_KEY.test(part)) throw new Error(`Invalid prompt override part: ${part}`)
     return `${join(overridesOf(dir), ...part.split('/'))}.md`
   }
-  return [...TEAM_SECTIONS.map(section => ({ path: join(dir, 'prompts', `${section}.md`), content: formatMarkdown(config[section]) })),
+  const defaults = defaultPrompts()
+  const sections = TEAM_SECTIONS.filter(section => formatMarkdown(config[section]) !== formatMarkdown(defaults[section]))
+  return [...sections.map(section => ({ path: sectionOf(dir, section), content: formatMarkdown(config[section]) })),
     ...Object.entries(config.skills).map(([name, text]) => ({ path: join(skillsOf(dir), `${name}.md`), content: formatMarkdown(text) })),
     ...Object.entries(config.overrides ?? {}).map(([part, value]) => ({ path: override(part), content: formatOverrideMarkdown(value) }))]
 }
 
 /**
  * Write a complete configuration (all settings blocks and prompts) into `dir` and check that it loads; when it does not, or
- * `record` fails, `dir` is left as it was.
+ * `record` fails, `dir` is left as it was. The file of a team section this configuration leaves at the built-in text is deleted.
  * @param options.record - Runs after that check, for what belongs with the folder.
  * @param options.replace - Deletes the config files this configuration does not have, such as skills of an earlier export;
  *   without it they stay and are loaded too. Other files stay either way.
@@ -494,7 +508,8 @@ export function writeConfigDir(dir: string, settings: ConfigSettings, prompts: P
   options: { record?: () => void; replace?: boolean } = {}): string[] {
   const writes = [...blocksOf(settings).map(block => blockChange(dir, block, settings)), ...promptChanges(dir, prompts)]
   const wanted = new Set(writes.map(change => change.path))
-  const removed = options.replace ? partsOf(dir).flatMap(part => filesOf(dir, part)).filter(path => !wanted.has(path)) : []
+  const sections = new Set(TEAM_SECTIONS.map(section => sectionOf(dir, section)))
+  const removed = partsOf(dir).flatMap(part => filesOf(dir, part)).filter(path => !wanted.has(path) && (options.replace || sections.has(path)))
   applyChanges([...writes, ...removed.map(path => ({ path, content: null }))], () => { loadConfigDir(dir); options.record?.() })
   for (const path of removed) pruneEmptyDirs(dirname(path), dir)
   return removed.map(path => relative(dir, path)).sort()
@@ -680,8 +695,8 @@ export class ConfigStore {
   }
 
   /**
-   * Atomically write all prompt Markdown files to `configDir`, delete those of removed skills and overrides, update in-memory
-   * state to what they read back as, and advance the prompt revision. The file of an unused override that `config` still holds
+   * Atomically write all prompt Markdown files to `configDir`, delete those of removed skills and overrides and of team
+   * sections back at the built-in text, update in-memory state to what they read back as, and advance the prompt revision. The file of an unused override that `config` still holds
    * stays as it is.
    * @param transaction - Records the revision together with the effects of the save.
    * @throws UserError like `saveBlock`.

@@ -93,13 +93,13 @@ Copy [examples/profile.cordis.patch.yml](../examples/profile.cordis.patch.yml) t
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `stateDir` | yes | Absolute path: the database, the lock, the command shims in `worker-bin`, the agent's git configuration and, by default, the Ticket directories in `work` and default config folder `config`. Back it up before upgrades |
-| `configDir` | no | Absolute path to the folder holding YAML settings (`eval.yaml`, `executor.yaml`, `policy.yaml`, `sources/*.yaml`) and Markdown prompts (`prompts/*.md`). Defaults to `<stateDir>/config`; overridden by `DSH_SUPERAGENT_CONFIG_DIR` |
+| `configDir` | no | Absolute path to the folder holding YAML settings (`eval.yaml`, `executor.yaml`, `policy.yaml`, `sources/*.yaml`) and Markdown prompts (`prompts/`, only for texts that differ from the built-in ones). Defaults to `<stateDir>/config`; overridden by `DSH_SUPERAGENT_CONFIG_DIR` |
 | `configReadOnly` | no | Boolean (default `false`; overridden by `DSH_SUPERAGENT_CONFIG_READONLY`). Disables editing settings and prompts from the web panel, tools, and Policy sync so the folder can be versioned in Git. Also activates automatically if `configDir` is not writable |
 | `promptMaxChars`, `admissionContextMaxPages`, `admissionContextTimeoutMs` | no | The largest saved prompt configuration, and how many Thread pages one assessment reads within what time |
 
 Initialize a new config folder before first start with `node lib/seed.js --init <configDir>`, or migrate an existing pre-YAML `orchestrator.sqlite` database with `node lib/seed.js --export <stateDir>/orchestrator.sqlite [--config-dir <configDir>]`; `--write <db-path>` seeds both from a seed file and the environment. A deployment paused before the migration stays paused. All three refuse a folder that already holds config files; `--force` overwrites the files they write. `--init` and `--write` keep the others; `--export` deletes the skills, overrides and Sources that the database does not have, added by hand or left from an earlier export, and lists them as `removed`. Files that are not configuration, such as a README, stay. They check that the result loads and otherwise leave the folder as it was. New files and folders are readable by their owner only (modes `0600` and `0700`), so run the command as the user `dsh-superagent` runs as; a file keeps its mode when it is rewritten.
 
-`dsh-superagent` reads the config folder at startup and never auto-writes missing files. Editing files on disk takes effect on restart, and then has the effects of a save in the panel: open Tickets hear of a Policy change that bears on them, and the main Session of every changed block. Until that restart, a panel save or Policy sync that would overwrite an edited file is refused. So is a save or **Check again** that has to restart `dsh-superagent` while a file in the folder is invalid; the message names the file. Config files may be symlinks, for example into a Git checkout: saves write to the file a link names, and a link to a missing file stops startup. So does an empty settings file, which would otherwise pass for one that takes every default; write `{}` to mean that. If any config file or folder that holds one, linked ones included, is not writable, the whole configuration is read-only. In a container, mount the whole folder: a file mounted on its own cannot be replaced, so saves to it are refused.
+`dsh-superagent` reads the config folder at startup and never auto-writes missing files. It does not start without `eval.yaml`, `executor.yaml`, `policy.yaml` and `sources/github.yaml`. Prompt files are optional: a team section or built-in part without one follows the built-in text (see [004 Prompts](004-prompts.md)), so a prompt file deleted by mistake does not stop startup. Editing files on disk takes effect on restart, and then has the effects of a save in the panel: open Tickets hear of a Policy change that bears on them, and the main Session of every changed block. Until that restart, a panel save or Policy sync that would overwrite an edited file is refused. So is a save or **Check again** that has to restart `dsh-superagent` while a file in the folder is invalid; the message names the file. Config files may be symlinks, for example into a Git checkout: saves write to the file a link names, and a link to a missing file stops startup. So does an empty settings file, which would otherwise pass for one that takes every default; write `{}` to mean that. If any config file or folder that holds one, linked ones included, is not writable, the whole configuration is read-only. In a container, mount the whole folder: a file mounted on its own cannot be replaced, so saves to it are refused.
 
 After the first start, edit machine limits in **Settings → Deployment** or the DeepSeek Harness Plugin Manager. Changes apply without restart. `stateDir`, `configDir`, and `configReadOnly` cannot be changed there. Invalid values or unknown configuration keys prevent startup; the log identifies the key.
 
@@ -186,7 +186,7 @@ Agents may rely on these routes and fields. The other routes in `src/app/api.ts`
 | `POST executor/pause` with `{"paused": true}` or `false` | Pauses or resumes processing: `paused` |
 | `POST setup/check` | Runs setup again by restarting dsh-superagent: `restarting: true`. Refused when setup has nothing to fix |
 | `POST policy-sync/<source id>` | Syncs that Source's allowed list now: `policy`, the Source's part as saved |
-| `GET prompts`, `PUT prompts` with `{"config", "baseRevision"}` | Reads the prompt configuration: `current`, with its `revision` and `config`, `defaults`, `sections`, the team sections in the order Sessions read them, `skillName`, the pattern of a team skill's name, `builtin`, the names a team skill cannot take, and `skillPrefix`, which Sessions load a skill's name under. Or saves it: the new `revision` |
+| `GET prompts`, `PUT prompts` with `{"config", "baseRevision"}` | Reads the prompt configuration: `current`, with its `revision` and `config`, `defaults`, `sections`, the team sections in the order Sessions read them, `parts`, the built-in parts, each with its `key`, `text` and `base`, `skillName`, the pattern of a team skill's name, `builtin`, the names a team skill cannot take, and `skillPrefix`, which Sessions load a skill's name under. Or saves it: the new `revision` |
 | `POST tickets/<id>/retry`, `POST tickets/<id>/stop` | Retries or stops a Ticket, as the panel does |
 
 Health entries are grouped by responsibility:
@@ -244,8 +244,10 @@ From an allowed GitHub account, open an Issue or post a comment containing `@<ag
 
 ## Upgrade
 
+Read the entries of the new versions in `CHANGELOG.md` first: each says what someone upgrading has to do.
+
 1. Wait until no Executor is in the middle of a turn, then run `scripts/dsh-superagent stop`.
-2. Back up `<stateDir>/orchestrator.sqlite` and, if there is one, the config folder.
+2. Back up `<stateDir>/orchestrator.sqlite` and, if there is one, the config folder. Note the installed commit, `git rev-parse HEAD`, as `<old commit>`.
 3. Run `git pull && pnpm install && pnpm build`.
 4. Only when upgrading from `v0.1.0-augmented.6` or earlier, which kept settings and prompts in the database, export them to the config folder. Without it this version does not start, and `--init` would create default settings in their place. Run the command as the user `dsh-superagent` runs as, with the service still stopped:
 
@@ -255,10 +257,64 @@ From an allowed GitHub account, open an Issue or post a comment containing `@<ag
 
    `<configDir>` is `<stateDir>/config` unless `configDir` or `DSH_SUPERAGENT_CONFIG_DIR` names another folder. If the earlier version ran again after an export, export once more with `--force`: settings saved since are not in the folder. This replaces the folder's configuration with the database's, so first copy any edit you made there by hand.
 5. Run `scripts/dsh-superagent start` and inspect its status.
+6. Go through [After an update](#after-an-update).
 
-Stopping ends running Assignments and the next start replaces them with recovery notes. Team text and overridden prompt parts are retained; parts without overrides follow the new defaults. Review parts marked **Default updated** after upgrading.
+### What an update changes
 
-A database migrated by a newer version cannot be opened by an older one. Rollback therefore requires the pre-upgrade backup. After upgrading DeepSeek Harness itself, restart the running instance so the panel loads matching artifacts.
+An update replaces the program and its built-in texts. It never writes to the config folder or to the profile's `cordis.patch.yml`: what a file there says stays in force, and what it leaves out follows the new version.
+
+| What | On the first start of the new version |
+| --- | --- |
+| Tickets, Threads, Decisions, the pause | Kept in `orchestrator.sqlite`. A new database schema is migrated once, at start |
+| Running Assignments | Ended by the stop, and replaced with new ones that carry a recovery note |
+| A built-in prompt part or Source skill without an override | The new text |
+| A built-in part the team overrides | The team's text. The panel marks the part **Default updated** when its default changed |
+| A team section (`communication`, `scope`, `delivery`) without a file | The new text |
+| A team section with a file | The team's text. Nothing tells when its default changed |
+| Team skills | Unchanged |
+| A setting that a YAML file names | The file's value, also when the default changed. The panel and `seed.js` write most settings out, defaults included |
+| A setting that a YAML file leaves out, such as a new one | The new version's default |
+| Policy rules | Those in `policy.yaml`. Rules a version adds or rewrites are not copied into it |
+
+New prompt texts apply from the next model request of every Session, existing ones included. When the text of a team section changed, the main Session is told, and a panel page opened before the update cannot save over it: the page moves its draft onto the new text.
+
+A team section can have a file though nobody edited it: before the config folder, saving any prompt saved all three sections, and `--export` writes those that differ from its version's defaults. To make a section follow the built-in text again, choose **Restore this section default** in the panel and save, or delete the file and restart.
+
+### After an update
+
+Most updates need nothing more than the steps above. Check these places, in this order:
+
+| Look at | When | What to do |
+| --- | --- | --- |
+| `scripts/dsh-superagent status` | It exits with 1 and the log names a config file | The new version no longer accepts a key or value in it. Correct the file and start again |
+| `scripts/dsh-superagent status` | It exits with 1 and the log names keys `dsh-superagent` does not use | Remove them from `cordis.patch.yml`; the message says where each value lives now |
+| `scripts/dsh-superagent status` | It exits with 2 or 3 | See [Troubleshooting](#troubleshooting) |
+| The log, `does not use the prompt override` | The new version has no part of that name, so agents no longer get that text | Move what still matters to another part, a team section or a skill, then delete the file and restart |
+| The log, `The prompt override … lacks` | The part's template has a new placeholder, and agents are not told what belongs there | Add the placeholder to the file and restart, or edit the part in the panel. Until then, the panel refuses every prompt save |
+| **Settings → Prompts**, **Default updated** | The default of a part the team overrides changed | Compare, then choose **Keep my text**, **Use the new default**, or edit. An old override can contradict new built-in instructions |
+| **Settings → Prompts**, team sections marked **Changed** | Always, as nothing marks a new default there | Compare with the default under **Full prompt**, and take over what helps |
+| `policy.yaml` and other settings | The changelog names a new rule or a changed default | Add it in the panel or the file |
+
+To see every built-in text an update changed, whatever the team overrides, run this in the checkout:
+
+```sh
+git diff <old commit> HEAD -- prompts skills src/app/prompts.ts src/fork-rules.ts
+```
+
+When the config folder is read-only or kept in Git, make these changes in the files and restart `dsh-superagent`. An override written by hand is marked **Default updated** only if its file records the text it was based on: start it with the `base` that `GET prompts` lists for the part under `parts`, and set the new one after each review.
+
+```md
+---
+base: <base of the part>
+---
+The team's text.
+```
+
+### Rollback
+
+A database migrated by a newer version cannot be opened by an older one, and an older version may refuse settings that a newer one wrote. To go back, stop the service, restore the database and the config folder from the backup, then run `git checkout <old commit> && pnpm install && pnpm build` and start. What happened since the backup is lost. Before the next update, run `git switch augmented`, or the branch you follow. Versions up to `v0.1.0-augmented.6` do not read the config folder.
+
+After upgrading DeepSeek Harness itself, restart the running instance so the panel loads matching artifacts.
 
 ### Agent presets
 

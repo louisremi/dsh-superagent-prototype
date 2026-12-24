@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ConfigStore, hasConfigFiles, loadConfigDir, writeConfigDir } from '../src/app/config-store.ts'
 import { builtInBase, builtInParts, defaultPrompts } from '../src/app/prompts.ts'
+import { teamDefaults } from '../src/app/context.ts'
 import { Store } from '../src/app/store.ts'
 import { UserError } from '../src/core/index.ts'
 import { KV } from '../src/kv.ts'
@@ -109,7 +110,7 @@ describe('ConfigStore and loadConfigDir', () => {
 
     const empty = tempDir()
     expect(hasConfigFiles(empty)).toBe(false)
-    expect(() => loadConfigDir(empty)).toThrow(/missing required file\(s\):.*eval\.yaml.*sources\/github\.yaml.*prompts\/communication\.md/)
+    expect(() => loadConfigDir(empty)).toThrow(/missing required file\(s\):.*eval\.yaml.*sources\/github\.yaml\. Run/)
 
     const valid = tempDir()
     writeConfigDir(valid, baseSettings(), defaultPrompts())
@@ -132,6 +133,23 @@ describe('ConfigStore and loadConfigDir', () => {
     writeFileSync(join(valid, 'prompts', 'overrides', 'runtime', 'policy.md'), 'No placeholders here.\n')
     expect(loadConfigDir(valid).prompts.overrides).toEqual({ 'runtime/policy': { text: 'No placeholders here.' } })
     expect(new ConfigStore(valid).incompleteOverrides()).toEqual([{ part: 'runtime/policy', missing: ['{version}', '{mode}', '{rules}'] }])
+  })
+
+  it('writes a file only for a team section that differs from the built-in text, and deletes it once it does not', () => {
+    const dir = tempDir(), files = () => existsSync(join(dir, 'prompts')) ? readdirSync(join(dir, 'prompts')) : []
+    writeConfigDir(dir, baseSettings(), defaultPrompts())
+    expect(files()).toEqual([])
+    expect(loadConfigDir(dir).prompts).toEqual(defaultPrompts())
+    const store = new ConfigStore(dir)
+    // An empty section is the team's own too: the prompt leaves it out.
+    store.savePrompts({ ...defaultPrompts(), communication: 'Ours.', scope: '' })
+    expect(files()).toEqual(['communication.md', 'scope.md'])
+    expect(loadConfigDir(dir).prompts).toEqual({ ...defaultPrompts(), communication: 'Ours.', scope: '' })
+    store.savePrompts({ ...defaultPrompts(), scope: '' })
+    expect(files()).toEqual(['scope.md'])
+    // Writing the defaults over the folder, as --init --force does, leaves no section of before.
+    expect(writeConfigDir(dir, baseSettings(), defaultPrompts())).toEqual(['prompts/scope.md'])
+    expect(loadConfigDir(dir).prompts).toEqual(defaultPrompts())
   })
 
   it('writes individual settings blocks and prompt changes atomically and removes deleted skills and overrides', () => {
@@ -219,11 +237,27 @@ describe('revisions across restarts', () => {
     // A comment changes nothing dsh-superagent reads.
     writeFileSync(join(config, 'eval.yaml'), `# ours\n${readFileSync(join(config, 'eval.yaml'), 'utf8')}`)
     writeFileSync(join(config, 'policy.yaml'), readFileSync(join(config, 'policy.yaml'), 'utf8').replace(/ +- id: mallory\n/, ''))
+    mkdirSync(join(config, 'prompts'))
     writeFileSync(join(config, 'prompts', 'scope.md'), 'Edited on disk.\n')
     open(dir, (store, loaded) => {
       expect(store.settings().policy.sources.github!.allowed).toEqual([{ id: 'alice' }])
       expect([store.blockRevision('policy'), store.blockRevision('eval'), store.blockRevision('executor'), loaded.promptRevision()]).toEqual([1, 0, 0, 1])
     })
+  })
+  it('follows the built-in text of a team section without a file over an update, and keeps the text of one with a file', () => {
+    const dir = tempDir(), config = join(dir, 'config'), defaults = { ...teamDefaults }
+    writeConfigDir(config, baseSettings(), { ...defaultPrompts(), scope: 'Ours.' })
+    expect(readdirSync(join(config, 'prompts'))).toEqual(['scope.md'])
+    open(dir, (_store, loaded) => { expect(loaded.promptRevision()).toBe(0) })
+    try {
+      Object.assign(teamDefaults, { scope: 'New scope.', delivery: 'New delivery.' })
+      open(dir, (_store, loaded) => {
+        expect(loaded.prompts()).toMatchObject({ communication: defaults.communication, scope: 'Ours.', delivery: 'New delivery.' })
+        // The text changed, so a page opened before the update cannot save the old default over it, and the main Session is told.
+        expect([loaded.promptRevision(), loaded.promptsEdited()]).toEqual([1, true])
+      })
+      expect(readdirSync(join(config, 'prompts'))).toEqual(['scope.md'])
+    } finally { Object.assign(teamDefaults, defaults) }
   })
   it('continues the revisions SQLite kept before the config folder, one further for what differs from it', () => {
     const dir = tempDir()
@@ -339,7 +373,7 @@ describe('writes that keep what is on disk', () => {
     writeConfigDir(dir, baseSettings(), defaultPrompts())
     const store = new ConfigStore(dir)
     writeFileSync(join(dir, 'policy.yaml'), 'rules: []\nsources:\n  github:\n    allowed:\n      - bob\n')
-    mkdirSync(join(dir, 'prompts', 'skills'))
+    mkdirSync(join(dir, 'prompts', 'skills'), { recursive: true })
     writeFileSync(join(dir, 'prompts', 'skills', 'release.md'), 'Release on Fridays.\n')
     const before = contents(dir)
     expect(() => store.saveBlock('policy', store.settings(false))).toThrow(/changed on disk/)
@@ -405,7 +439,7 @@ describe('symlinked config files', () => {
   }
   const SettingsSchemaWithFeishu = () => baseSettings({ sources: {
     github: { enabled: true, config: githubKind.schema.parse({ repository: 'acme/widgets', cli: 'gh' }) }, feishu: { enabled: true, config: { cli: 'lark-bot' } } } })
-  const prompts = { ...defaultPrompts(), skills: { release: 'Release.' }, overrides: { 'runtime/work': { text: 'Work.', base: 'b' } } }
+  const prompts = { ...defaultPrompts(), scope: 'Linked.', skills: { release: 'Release.' }, overrides: { 'runtime/work': { text: 'Work.', base: 'b' } } }
   it('loads linked sources, skills and overrides, and refuses to start on a link to nothing', () => {
     const { dir, repo } = linked(prompts)
     const loaded = loadConfigDir(dir)
@@ -413,6 +447,10 @@ describe('symlinked config files', () => {
     expect(loaded.prompts).toEqual(prompts)
     rmSync(join(repo, 'prompts', 'skills', 'release.md'))
     expect(() => loadConfigDir(dir)).toThrow(/release\.md/)
+    rmSync(join(dir, 'prompts', 'skills', 'release.md'))
+    // Not taken for a team section without a file, which would follow the built-in text.
+    rmSync(join(repo, 'prompts', 'scope.md'))
+    expect(() => loadConfigDir(dir)).toThrow(/scope\.md is a symlink to a file that does not exist/)
   })
   it('saves through a link into the file it names', () => {
     const { dir, repo } = linked(prompts)
