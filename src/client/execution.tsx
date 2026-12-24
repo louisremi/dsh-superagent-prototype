@@ -78,9 +78,11 @@ export function ExecutionSettings() {
   const readOnly = config.readOnly
   // Keep raw user text (such as separators between blocked commands) in the draft and parse only on save.
   const executor = blocks.executor.value
-  const saved = { ...executor, maxWorkers: String(executor.maxWorkers), blockedCommands: executor.blockedCommands.join(' ') }
+  const saved = { ...executor, maxWorkers: String(executor.maxWorkers), selfReviewRounds: String(executor.selfReviewRounds),
+    blockedCommands: executor.blockedCommands.join(' ') }
   const draft = useBlockDraft('executor', saved, blocks.executor.revision,
-    value => ({ ...value, maxWorkers: numberOf(value.maxWorkers), blockedCommands: value.blockedCommands.split(/[\s,]+/).filter(Boolean) }))
+    value => ({ ...value, maxWorkers: numberOf(value.maxWorkers), selfReviewRounds: numberOf(value.selfReviewRounds),
+      blockedCommands: value.blockedCommands.split(/[\s,]+/).filter(Boolean) }))
   const value = draft.value
   const edit = (next: Partial<typeof value>) => draft.edit({ ...value, ...next })
   const prepare = useRef<HTMLTextAreaElement>(null)
@@ -101,6 +103,10 @@ export function ExecutionSettings() {
           <Field label={t('maxWorkers')} hint={t('maxWorkersHint')}>
             <Input type="number" min={LIMITS.maxWorkers.min} max={LIMITS.maxWorkers.max} required value={value.maxWorkers}
               onChange={event => edit({ maxWorkers: event.target.value })} />
+          </Field>
+          <Field label={t('selfReviewRounds')} hint={t('selfReviewRoundsHint')}>
+            <Input type="number" min={LIMITS.selfReviewRounds.min} max={LIMITS.selfReviewRounds.max} required value={value.selfReviewRounds}
+              onChange={event => edit({ selfReviewRounds: event.target.value })} />
           </Field>
         </div>
       </Fields>

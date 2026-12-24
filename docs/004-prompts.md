@@ -86,6 +86,7 @@ These apply [000 Philosophy](000-philosophy.md) to the agents:
 - **A person's pause holds** across follow-ups, new Executor Sessions and restarts until a person lifts it. Automatic feedback never resumes paused work.
 - **Examples only show format.** An example sentence is not a fact the agent may claim.
 - **Handle reviews by outcome.** A fixed and verified comment is resolved silently; a declined one gets one sentence of reason. An automated reviewer's thread is resolved once it has an answer, and each automated reviewer gets at most three rounds per pull request.
+- **Review with fresh eyes.** Before reporting `ready`, the Executor has its change reviewed by a reviewer without its context, as [003 Execution](003-execution.md#self-review) describes. The procedure is in the built-in part `runtime/work`, so it also reaches a team with its own team sections; the number of rounds is an Execution setting.
 - **Yield to duplicate work.** When a person's branch or pull request already contains the Ticket's change, the Executor closes its own pull request with one sentence pointing to theirs.
 
 ## Files and saves

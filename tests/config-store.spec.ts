@@ -104,6 +104,18 @@ describe('ConfigStore and loadConfigDir', () => {
     expect(execText).not.toContain('blockedCommands:')
   })
 
+  it('keeps the self-review turned off across a write, and defaults to three rounds for a file from before the setting', () => {
+    const dir = tempDir()
+    writeConfigDir(dir, baseSettings({ executor: { selfReviewRounds: 0 } }), defaultPrompts())
+    const path = join(dir, 'executor.yaml')
+    expect(readFileSync(path, 'utf8')).toContain('selfReviewRounds: 0')
+    expect(loadConfigDir(dir).settings.executor.selfReviewRounds).toBe(0)
+    writeFileSync(path, 'maxWorkers: 2\n')
+    expect(loadConfigDir(dir).settings.executor.selfReviewRounds).toBe(3)
+    writeFileSync(path, 'selfReviewRounds: 4\n')
+    expect(() => loadConfigDir(dir)).toThrow(/selfReviewRounds/)
+  })
+
   it('fails closed on missing configDir, missing required files, duplicate .yaml/.yml, or invalid YAML/Zod content', () => {
     const missing = join(tempDir(), 'does-not-exist')
     expect(() => loadConfigDir(missing)).toThrow(/Configuration directory does not exist/)

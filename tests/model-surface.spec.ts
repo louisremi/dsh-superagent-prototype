@@ -39,7 +39,7 @@ interface Skill { name: string; description: string; content: string }
  * Maximum combined character count of system prompt and tool definitions per role (~5% above baseline).
  * Lower this limit when shrinking model-facing text; raise it only intentionally and explain why in the commit message.
  */
-const BUDGET: Record<Role, number> = { orchestrator: 59_000, worker: 40_500 }
+const BUDGET: Record<Role, number> = { orchestrator: 59_000, worker: 44_500 }
 const PROMPTS = 'prompts/, skills/', TOOLS = 'src/app/tools/', SESSIONS = 'src/app/sessions.ts'
 const NOTICES = 'src/app/notices.ts', LINKS = 'src/app/links.ts', ASSESSMENT = 'src/app/assessment.ts'
 const EXECUTOR = 'src/executor/dsh.ts', ERRORS = 'src/core/errors.ts'
@@ -396,6 +396,18 @@ it.each(['orchestrator', 'worker'] as const)('keeps the %s within its character 
   const definitions = [...toolsOf(role).values()].map(({ name, description, parameters }) => ({ name, description, parameters }))
   const tools = JSON.stringify(definitions).length
   expect(prompt + tools, `${prompt} characters of prompt and ${tools} of tools`).toBeLessThanOrEqual(BUDGET[role])
+})
+
+it('has a worker review its own change in fresh rounds, as many as the settings allow, and leaves the main Session out of it', () => {
+  const work = surfaces.find(surface => surface.where === 'worker prompt runtime/work')!.text
+  expect(work).toContain('at most $DSH_SUPERAGENT_SELF_REVIEW_ROUNDS rounds per PR')
+  expect(work).toContain('as a draft')
+  expect(work).toContain('`ocr review --from <base sha> --to <head sha>')
+  // Without a working ocr the round still happens, in a fresh context, and its review says so.
+  expect(work).toContain('start a new subagent on its default model, never messaging an earlier one')
+  expect(work).toContain('When ocr did not do the round, end the body with one sentence saying so and why')
+  expect(host.sections.get(sessions.workerA)!({})).toContain('- DSH_SUPERAGENT_SELF_REVIEW_ROUNDS = "3"')
+  expect(host.sections.get(host.runtime.masterId)!({})).not.toContain('DSH_SUPERAGENT_SELF_REVIEW_ROUNDS')
 })
 
 it('keeps the routing rules in dispatch, which says the main Session may accept the rest of a stop message as new work', () => {

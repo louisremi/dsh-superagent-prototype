@@ -597,6 +597,20 @@ describe('github source', () => {
     expect(h.receive.mock.calls[0]![0]).toMatchObject({ actor: { id: 'carol' }, text: 'APPROVED review of commit abc123', meta: { kind: 'review' } })
     h.store.close()
   })
+  it('takes in nothing of a self-review the agent account posts on its own PR, but a person\'s reply in its thread', async () => {
+    const h = host()
+    h.store.threads.save({ key: 'github:7', ref: { source: 'github', id: '7' }, createdAt: '2026-09-01T00:00:00Z',
+      lastAt: new Date().toISOString(), subscriptions: ['t'], correlated: [], pending: [], meta: { number: 7, isPr: true,
+      title: 'Fix the margin' } })
+    const inline = (id: number, login: string, body: string) => ({ id, body, user: { login, type: 'User' }, path: 'a.ts', line: 3,
+      created_at: '2026-09-02T00:00:00Z', updated_at: '2026-09-02T00:00:00Z', html_url: `https://github.com/acme/widgets/pull/7#discussion_r${id}` })
+    github(h, { 'pulls/7': agentsPull(7, 'superagent/fix'), 'pulls/7/reviews': [{ id: 4, state: 'COMMENTED', commit_id: 'abc123',
+      body: '**Automated review, round 1 of up to 3**, commit abc123: 1 findings.', user: { login: 'agent-bot', type: 'User' }, submitted_at: '2026-09-02T00:00:00Z' }],
+    'pulls/7/comments': [inline(5, 'agent-bot', 'Unchecked index.'), { ...inline(6, 'carol', 'Agreed.'), in_reply_to_id: 5 }] })
+    await pollGithubThreads(h)
+    expect(h.receive.mock.calls.map(([trigger]) => trigger.actor.id)).toEqual(['carol'])
+    h.store.close()
+  })
   it('reads each PR once per round and takes its end, auto-merge and CI from that read', async () => {
     const h = host()
     h.store.tickets.save({ ...openTicket('t9'), ...pulled(9) })

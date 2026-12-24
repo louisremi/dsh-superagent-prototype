@@ -67,6 +67,7 @@ The prepare command and Executor instructions receive the same execution variabl
 | Variable | Registered by | Value |
 | --- | --- | --- |
 | `DSH_SUPERAGENT_DIR`, `DSH_SUPERAGENT_NAME`, `DSH_SUPERAGENT_TICKET` | Executor | The Ticket's directory, short name and id |
+| `DSH_SUPERAGENT_SELF_REVIEW_ROUNDS` | Executor | The most self-review rounds per pull request; 0 turns them off |
 | `DSH_SUPERAGENT_BLOCKED_COMMANDS` | Executor | Commands the Executor may not run |
 | `DSH_SUPERAGENT_GITHUB_REPOSITORY` | GitHub | The repository the Source watches, `owner/name` |
 | `DSH_SUPERAGENT_GITHUB_ACCOUNT`, `DSH_SUPERAGENT_GITHUB_COMMIT_EMAIL` | GitHub | The agent account and its commit email |
@@ -78,6 +79,23 @@ Ticket-specific values come from its directory and originating Trigger. Other va
 Workers reach GitHub through the agent account's `gh` and Feishu through the bot's `lark-cli`. Blocked commands fail when invoked by name.
 
 These wrappers and directories establish defaults, not a security boundary. A worker can still execute a program by absolute path.
+
+## Self-review
+
+Before it reports `ready`, an Executor that changed code has the change reviewed by a reviewer that does not share its context. `selfReviewRounds` in the Execution settings limits the rounds per pull request, from 0 to 3; the default is 3, and 0 turns the review off.
+
+1. The Executor opens its pull request as a draft, or normally where the repository refuses drafts.
+2. Each round is a new run of `ocr review` ([OpenCodeReview](https://github.com/alibaba/open-code-review)) with the model configured for it, given the original request and the base and head commits.
+3. Where `ocr` is missing, has no model or keeps failing, a new subagent on the Executor's model does the round instead, and the posted review ends by saying so.
+4. The Executor posts each round as one GitHub review with event `COMMENT`, naming the round and the reviewed commit, with one inline comment per finding. A round without findings is posted too.
+5. It checks each finding, then fixes it and resolves the thread, or declines it with a reason there.
+6. Another round starts only when code changed in response. Then the Executor marks the pull request ready for review, follows CI and reports `ready`.
+
+The posted reviews are the record of the rounds, so a restarted or follow-up Executor continues the count. The GitHub Source ignores what the agent account posts, so these reviews start no Ticket and wake no Executor; people's replies in their threads arrive as usual.
+
+`ocr review` runs as a background job, so the 30-minute limit above applies after the Executor's turn ends. A run that is cut off is resumed once.
+
+The review is not an approval: it does not count towards required approvals or auto-merge, and external review bots keep their own limit of three rounds. It is an instruction in the prompt. The host does not check that it ran and accepts a `ready` Report without it.
 
 ## Merging
 
