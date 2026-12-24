@@ -92,8 +92,14 @@ describe('Slack messages written as blocks', () => {
     expect(text({ text: '', attachments: [{ fallback: '[no preview available]', blocks }] })).toBe(written)
     expect(text({ attachments: [{ fallback: '[no preview available]' }] })).toBe('')
     expect(text({ attachments: [{ title: 'Build', fallback: 'Build failed' }] })).toBe('Build\nBuild failed')
+    // A bot may put a notice in the text and the rest in the blocks; what both say is given once, in the fuller form.
+    expect(text({ text: 'New alert', blocks })).toBe(`New alert\n${written}`)
+    expect(text({ text: 'Disk full', blocks })).toBe(written)
+    const rich = [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: 'Build ' }, { type: 'text', text: 'failed', style: { bold: true } }, { type: 'text', text: ' & <retry>: ' }, { type: 'link', url: 'https://a.example', text: 'log' }] }] }]
+    expect(text({ text: 'Build *failed* &amp; &lt;retry&gt;: <https://a.example|log>', blocks: rich })).toBe('Build *failed* & <retry>: log (https://a.example)')
+    expect(slackTrigger('CTEAM', { ts: TS, bot_id: 'BCI', text: 'New alert', blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '<@UBOT> look' } }] }, bot)).toMatchObject({ addressed: 'mention' })
     // Slack writes a person's message in both forms.
-    expect(text({ text: 'said once', blocks })).toBe('said once')
+    expect(triggerOf('CTEAM', { ts: TS, user: 'UALICE', text: 'said once', blocks }).text).toBe('said once')
     expect(slackTrigger('CTEAM', { ts: TS, bot_id: 'BCI', blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'user', user_id: 'UBOT' }] }] }] }, bot)).toMatchObject({ addressed: 'mention' })
   })
 })
@@ -117,6 +123,9 @@ describe('Slack Source settings', () => {
     const part = { allowed: [{ id: 'ULEFT', name: 'Left' }, { id: 'UALICE', name: 'Old' }], syncChannel: 'CTEAM' }
     const run = () => slackKind.policy!.sync!.run({ ...h, context: () => h.context } as never, part, never())
     expect(await run()).toEqual({ syncChannel: 'CTEAM', allowed: [{ id: 'UALICE', name: 'Alice' }, { id: 'UBOB', name: 'Bob' }] })
+    // Whoever an operator added stays while active in the channel; nobody else is added.
+    part.allowed = [{ id: 'UGUEST', name: 'Contractor' }, { id: 'UPARTNER', name: 'Partner' }, { id: 'UGONE', name: 'Gone' }, { id: 'UAPP', name: 'App' }, { id: 'UALICE', name: 'Alice' }]
+    expect((await run()).allowed.map(entry => entry.id)).toEqual(['UGUEST', 'UPARTNER', 'UALICE', 'UBOB'])
     fakeSlack({ 'conversations.members': () => ({ members: ['UALICE'] }), 'users.info': () => ({ error: 'internal_error' }) })
     await expect(run()).rejects.toThrow('internal_error')
   })
@@ -203,12 +212,40 @@ describe('Slack live connection', () => {
     const first = await socket()
     first.frame({ type: 'hello' }); first.frame({ type: 'disconnect', reason: 'refresh_requested' })
     const second = await socket(1)
-    expect(first.readyState).toBe(3)
-    second.frame({ type: 'hello' }); second.frame({ type: 'disconnect', reason: 'link_disabled' })
+    // The old connection takes messages in until the new one listens.
+    first.message('between', { channel: 'CTEAM', ts: tsAt(0), user: 'UALICE', text: 'between' })
+    await vi.waitFor(() => { expect(first.acknowledged).toEqual(['between']) })
+    expect([first.readyState, h.texts()]).toEqual([1, ['between']])
+    second.frame({ type: 'hello' })
+    await vi.waitFor(() => { expect(first.readyState).toBe(3) })
+    expect(second.readyState).toBe(1)
+    second.frame({ type: 'disconnect', reason: 'link_disabled' })
     await vi.waitFor(() => { expect(h.health.slack).toMatchObject({ state: 'error', detail: expect.stringContaining('switched off') }) })
     expect(FakeSocket.opened).toHaveLength(2)
     await stop()
   })
+  it('keeps the old connection while a new one cannot be opened, without an error', async () => {
+    const h = host(), { stop, slack } = start(h)
+    const first = await socket()
+    first.frame({ type: 'hello' })
+    await vi.waitFor(() => { expect(h.health.slack).toMatchObject({ state: 'ready' }) })
+    slack.routes['apps.connections.open'] = () => ({ error: 'internal_error' })
+    first.frame({ type: 'disconnect', reason: 'warning' })
+    await vi.waitFor(() => { expect(slack.calls('apps.connections.open')).toHaveLength(2) })
+    first.message('still', { channel: 'CTEAM', ts: tsAt(0), user: 'UALICE', text: 'still here' })
+    await vi.waitFor(() => { expect(first.acknowledged).toEqual(['still']) })
+    expect(h.health.slack).toMatchObject({ state: 'ready' })
+    // Once Slack closes it as well, the failure shows.
+    first.readyState = 3
+    first.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }))
+    await vi.waitFor(() => { expect(h.health.slack).toMatchObject({ state: 'error', detail: expect.stringContaining('internal_error') }) }, 5000)
+    slack.routes['apps.connections.open'] = () => ({ url: 'wss://wss-primary.slack.com/link' })
+    const second = await vi.waitFor(() => { const found = FakeSocket.opened[1]; if (!found) throw new Error('no socket'); return found }, 5000)
+    second.frame({ type: 'hello' })
+    await vi.waitFor(() => { expect(h.health.slack).toMatchObject({ state: 'ready' }) })
+    await stop()
+    expect(second.readyState).toBe(3)
+  }, 15_000)
   it('drops what arrives after the Source is switched off', async () => {
     const h = host(), { stop } = start(h)
     const live = await socket()
@@ -283,6 +320,19 @@ describe('Slack recovery', () => {
     expect(slack.calls('conversations.history').map(call => call.channel)).toEqual(['DALICE'])
     expect(h.health['slack-history']).toMatchObject({ state: 'ready', detail: expect.stringContaining('1 unreadable messages skipped') })
   })
+  it('starts anew in a channel that is received again', async () => {
+    const h = host(), slack = fakeSlack(conversations({ CTEAM: [{ ts: tsAt(-86_400), user: 'UALICE', text: 'sent while not received' }], DALICE: [] }))
+    h.store.set(KV.slack.directs, { DALICE: minutesAgo(5) })
+    since(h, 'CTEAM', 60 * 24 * 30); since(h, 'DALICE', 10)
+    const round = (config: Partial<SlackConfig>) => recoverRound(h.context, { ...h.config, ...config }, never(), { since: 0 })
+    await round({ channels: [] })
+    expect([h.store.get(KV.slack.history('CTEAM')), h.store.get(KV.slack.threads('CTEAM'))]).toEqual([undefined, undefined])
+    expect(h.store.get(KV.slack.history('DALICE'))).toBeDefined()
+    await round({ directMessages: false })
+    expect(h.store.get(KV.slack.history('DALICE'))).toBeUndefined()
+    await round({})
+    expect([h.texts(), slack.calls('conversations.history').map(call => call.channel).filter(id => id === 'CTEAM')]).toEqual([[], ['CTEAM']])
+  })
   it('polls subscribed threads from where they were followed, and keeps a failure on the Thread', async () => {
     const h = host(), root = tsAt(-7200), key = `slack:CTEAM:${root}`
     h.store.threads.save({ key, ref: { source: 'slack', id: `CTEAM:${root}` }, createdAt: minutesAgo(30), subscriptions: ['ticket'], correlated: [], pending: [], meta: {} })
@@ -327,6 +377,9 @@ describe('Slack replies', () => {
       else await expect(sendSlack(h, message())).rejects.toThrow(error)
     }
     expect(await sendSlack(h, message({ channel: slackChannel('CTEAM', '1700000000.000001') }))).toBe('gone')
+    // A limited rate is waited out in the queue, where other replies go on.
+    slack.routes['chat.postMessage'] = () => new Response('', { status: 429, headers: { 'retry-after': '30' } })
+    expect(await sendSlack(h, message())).toBe('waiting')
     const before = slack.requests.length
     await expect(sendSlack(h, message({ text: 'word '.repeat(200) }))).rejects.toThrow()
     expect(slack.requests).toHaveLength(before)

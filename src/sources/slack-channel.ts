@@ -20,8 +20,9 @@ const GONE: ReadonlySet<string> = new Set(['thread_not_found', 'message_not_foun
  * Posts a reply once. Slack keeps no idempotency key, so the reply carries its ID as metadata, and the thread is searched for
  * it first: an earlier attempt may have posted it and lost the answer.
  */
-export async function sendSlack(host: Pick<SourceContext, 'commands'>, message: OutboundMessage): Promise<'sent' | 'gone'> {
-  const { commands } = host
+export async function sendSlack(host: Pick<SourceContext, 'commands'>, message: OutboundMessage): Promise<'sent' | 'gone' | 'waiting'> {
+  // Replies of all Sources go out one at a time, so a limited rate is waited out in the queue and not here.
+  const commands = host.commands.withoutWaiting()
   const { channelId, ts, threadTs } = message.channel.address
   if (!channelId || !ts) throw new Error('Missing Slack reply target')
   const text = checkedImText(message.text), root = threadTs ?? ts
@@ -36,6 +37,7 @@ export async function sendSlack(host: Pick<SourceContext, 'commands'>, message: 
     return 'sent'
   } catch (error) {
     if (error instanceof SlackError && GONE.has(error.code)) return 'gone'
+    if (error instanceof SlackError && error.code === 'ratelimited') return 'waiting'
     throw error
   }
 }

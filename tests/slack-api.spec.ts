@@ -29,6 +29,10 @@ describe('Slack API client', () => {
     expect(slack.requests).toHaveLength(2)
     slack.routes['auth.test'] = () => new Response('', { status: 429, headers: { 'retry-after': '600' } })
     await expect(slackCall(BOT_TOKEN, 'auth.test')).rejects.toMatchObject({ code: 'ratelimited' })
+    slack.routes['auth.test'] = () => new Response('', { status: 429, headers: { 'retry-after': '1' } })
+    const before = slack.requests.length
+    await expect(slackCall(BOT_TOKEN, 'auth.test', {}, undefined, false)).rejects.toMatchObject({ code: 'ratelimited' })
+    expect(slack.requests).toHaveLength(before + 1)
   })
   it('downloads only what Slack hosts, up to the limit, and follows no redirect', async () => {
     const slack = fakeSlack({ [FILE]: () => new Response('image', { headers: { 'content-type': 'image/png' } }) })

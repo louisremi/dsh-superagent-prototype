@@ -46,7 +46,7 @@ export class Outbox implements OutboxPort {
     if (!sources.channelAllowed(receipt.channel)) { store.receipts.settle(receipt, 'channelIgnored'); return }
     // A permanently unreachable target (such as a recalled message or deleted Issue) settles as `channelGone` so its receipt prevents retries.
     const result = await sources.send(receipt, commands)
-    if (result === 'waiting') throw new Later('The Source is not installed')
+    if (result === 'waiting') throw new Later('The Source is not installed, or cannot send now')
     store.receipts.settle(receipt, result === 'gone' ? 'channelGone' : 'sent')
   }
 }

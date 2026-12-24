@@ -62,10 +62,13 @@ export class Commands {
    * @param resolved - returns the resolved deployment setup, or throws while setup is still pending.
    * @param environment - variables overriding `process.env` for every command (such as isolated git settings).
    */
-  constructor(private readonly resolved: () => Deployment, private readonly environment: Record<string, string | undefined>, private readonly signal: AbortSignal) {}
+  constructor(private readonly resolved: () => Deployment, private readonly environment: Record<string, string | undefined>, private readonly signal: AbortSignal,
+    private readonly waits = true) {}
   get deployment(): Deployment { return this.resolved() }
   get repository(): string { return this.deployment.repository }
-  withSignal(signal?: AbortSignal): Commands { return signal ? new Commands(this.resolved, this.environment, AbortSignal.any([this.signal, signal])) : this }
+  withSignal(signal?: AbortSignal): Commands { return signal ? new Commands(this.resolved, this.environment, AbortSignal.any([this.signal, signal]), this.waits) : this }
+  /** The same commands, whose Slack calls fail at once when Slack limits the rate, for work others wait behind. */
+  withoutWaiting(): Commands { return new Commands(this.resolved, this.environment, this.signal, false) }
   async run(program: string, args: string[], cwd?: string): Promise<string> {
     try {
       const { stdout } = await exec(program, args, { cwd, signal: this.signal, timeout: TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024,
@@ -121,7 +124,7 @@ export class Commands {
    * @throws SlackError with Slack's error code when Slack refuses the call.
    */
   async slack<T>(schema: z.ZodType<T>, method: string, params: Record<string, unknown> = {}): Promise<T> {
-    return schema.parse(await slackCall(await readToken(this.slackBot().botTokenFile, 'bot'), method, params, this.signal))
+    return schema.parse(await slackCall(await readToken(this.slackBot().botTokenFile, 'bot'), method, params, this.signal, this.waits))
   }
   /** Downloads a file Slack hosts as the bot, refusing one larger than `maxBytes`. */
   async slackFile(url: string, maxBytes: number): Promise<Buffer> {

@@ -30,10 +30,10 @@ export async function readToken(file: string, kind: keyof typeof TOKENS): Promis
 }
 const encoded = (value: unknown): string => typeof value === 'object' ? JSON.stringify(value) : String(value)
 /**
- * Calls a Web API method and returns its answer, waiting as long as Slack asks when it limits the rate.
+ * Calls a Web API method and returns its answer, waiting as long as Slack asks when it limits the rate unless `wait` is false.
  * @throws SlackError with Slack's code when the answer is not `ok`.
  */
-export async function slackCall(token: string, method: string, params: Record<string, unknown> = {}, signal?: AbortSignal): Promise<unknown> {
+export async function slackCall(token: string, method: string, params: Record<string, unknown> = {}, signal?: AbortSignal, wait = true): Promise<unknown> {
   if (!/^[a-zA-Z]+(\.[a-zA-Z]+)+$/.test(method)) throw new Error('Not a Slack API method name')
   const body = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined).map(([name, value]) => [name, encoded(value)])).toString()
   for (let waits = 0; ; waits++) {
@@ -43,7 +43,7 @@ export async function slackCall(token: string, method: string, params: Record<st
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
     if (response.status === 429) {
       const seconds = Number(response.headers.get('retry-after') ?? 1)
-      if (waits >= MAX_WAITS || !(seconds <= MAX_WAIT_S)) throw new SlackError(method, 'ratelimited')
+      if (!wait || waits >= MAX_WAITS || !(seconds <= MAX_WAIT_S)) throw new SlackError(method, 'ratelimited')
       await delay(seconds * 1000, undefined, signal ? { signal } : {})
       continue
     }

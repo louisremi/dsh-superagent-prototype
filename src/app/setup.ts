@@ -12,6 +12,8 @@ export interface SetupHost {
   readonly machine: Machine
   readonly lifetime: AbortSignal
   restart(): void
+  /** Whether the Slack Source is on now, which can change without a restart. */
+  slackEnabled(): boolean
   /** The Slack bot found by an earlier start, for one while Slack cannot be reached. */
   readonly knownSlack: { get(): KnownSlackBot | undefined; set(bot: KnownSlackBot): void }
 }
@@ -78,12 +80,13 @@ export class Setup {
     const { context, machine, lifetime } = this.host
     return workerProbe(context.subprocess, machine.stateDir, machine.stateDir, lifetime)
   }
-  /** Checks each minute whether Slack, not reached at startup, answers, and restarts to take its Source in. */
+  /** Checks each minute whether Slack, not reached at startup, answers, and restarts to take its Source in. While the Source is off it asks nothing. */
   private async awaitSlack(config: unknown): Promise<void> {
     const { context, lifetime, knownSlack } = this.host
     while (!lifetime.aborted) {
       try {
         await delay(60_000, undefined, { signal: lifetime, ref: false })
+        if (!this.host.slackEnabled()) continue
         await resolveSlackBot(config, lifetime, knownSlack)
         if (!lifetime.aborted) this.restart()
         return
@@ -108,7 +111,7 @@ export class Setup {
       resolveFeishuBot(machine, settings.sources.feishu?.config, probe).catch(without('Feishu', problem => { this.feishuProblem = problem })),
       resolveSlackBot(settings.sources.slack?.config, lifetime, this.host.knownSlack).catch(without('Slack', problem => { this.slackProblem = problem })),
     ])
-    if (this.slackProblem?.code === 'slackUnreachable' && settings.sources.slack?.enabled) void this.awaitSlack(settings.sources.slack.config)
+    if (this.slackProblem?.code === 'slackUnreachable') void this.awaitSlack(settings.sources.slack?.config)
     const resolved = { ...deployment, ...(feishu ? { feishu } : {}), ...(slack ? { slack } : {}) }
     const machineProblem = (error: unknown): never => {
       if (error instanceof SetupError) throw error

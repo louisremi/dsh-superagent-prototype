@@ -77,7 +77,7 @@ export const slackKind: SourceKind<SlackConfig> = {
       { key: 'allowed', type: 'rows', label: { zh: '能发起工作的 Slack 用户', en: 'Slack users who may originate work' },
         columns: [{ key: 'id', type: 'text', label: { zh: '成员 ID', en: 'Member ID' }, pattern: '[UW][A-Z0-9]+' }, { key: 'name', type: 'text', label: { zh: '名字', en: 'Name' }, optional: true }] },
       { key: 'syncChannel', type: 'text', pattern: '([CG][A-Z0-9]+)?', label: { zh: '同步来源频道', en: 'Sync channel' }, choose: { zh: '不同步', en: 'Do not sync' },
-        hint: { zh: '同步时，名单变成这个频道里的人：新成员加入，离开的人移除，名字取 Slack 里的名字；机器人、访客和其他组织的人（Slack Connect）不加入。启动时和点同步时进行。', en: 'Syncing makes the list the people in this channel: new members join, people who left are removed, and names follow Slack. Bots, guests and people from other organizations (Slack Connect) are left out; add a guest by hand. It runs at startup and on Sync.' } },
+        hint: { zh: '同步时，名单变成这个频道里的人：新成员加入，离开的人移除，名字取 Slack 里的名字；机器人、访客和其他组织的人（Slack Connect）不自动加入；手动加入的访客，只要还在频道里就保留。启动时和点同步时进行。', en: 'Syncing makes the list the people in this channel: new members join, people who left are removed, and names follow Slack. Bots, guests and people from other organizations (Slack Connect) are not added; a guest you add by hand stays while in the channel. It runs at startup and on Sync.' } },
       { key: 'bots', type: 'rows', label: { zh: '消息可以成为候选的机器人', en: 'Bots whose messages may become candidates' },
         hint: { zh: '名单里的机器人在接收的频道里发的消息成为推断的候选，交给评估；它们不能发起明确的请求，也不能停止工单。其他机器人的消息不接收。', en: 'Messages of a bot on this list, in channels the Source receives, become inferred candidates for an assessment; they never make an explicit request or stop a ticket. Other bots\' messages are not admitted.' },
         columns: [{ key: 'id', type: 'text', label: { zh: '成员 ID，没有时填 bot ID（B…）', en: 'Member ID, or bot ID (B…) without one' }, pattern: '[UWB][A-Z0-9]+' },
@@ -110,11 +110,13 @@ export const slackKind: SourceKind<SlackConfig> = {
           if (cursor && cursors.has(cursor)) throw new Error('Slack returned an incomplete member list')
           if (cursor) cursors.add(cursor)
         } while (cursor)
-        const users = new Map((await slackUsers(commands, [...ids])).filter(user => colleague(user, bot)).map(user => [user.id, userName(user).trim().slice(0, 100)]))
+        // Someone already on the list stays while in the channel, as a guest added by hand does; only colleagues are added.
+        const people = (await slackUsers(commands, [...ids])).filter(user => !user.is_bot && !user.deleted)
+        const names = new Map(people.map(user => [user.id, userName(user).trim().slice(0, 100)]))
         // Preserve existing member order so policy version hashes stay stable; update names in place and append new members.
         const known = new Set(part.allowed.map(entry => entry.id))
-        return { ...part, allowed: [...part.allowed.filter(entry => users.has(entry.id)).map(entry => ({ ...entry, name: users.get(entry.id)! })),
-          ...[...users].filter(([id]) => !known.has(id)).map(([id, name]) => ({ id, name }))] }
+        return { ...part, allowed: [...part.allowed.filter(entry => names.has(entry.id)).map(entry => ({ ...entry, name: names.get(entry.id)! })),
+          ...people.filter(user => colleague(user, bot) && !known.has(user.id)).map(({ id }) => ({ id, name: names.get(id)! }))] }
       },
     },
   },

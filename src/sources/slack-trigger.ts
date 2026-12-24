@@ -59,6 +59,8 @@ function blocksText(value: unknown, depth = 0): string {
   if (Array.isArray(value)) return value.map(item => blocksText(item, depth + 1)).filter(Boolean).join('\n')
   const block = value as Record<string, unknown>
   if (block.type === 'user' && typeof block.user_id === 'string') return `<@${block.user_id}>`
+  if (block.type === 'usergroup' && typeof block.usergroup_id === 'string') return `<!subteam^${block.usergroup_id}>`
+  if (block.type === 'broadcast' && typeof block.range === 'string') return `<!${block.range}>`
   if (block.type === 'channel' && typeof block.channel_id === 'string') return `<#${block.channel_id}>`
   if (block.type === 'link' && typeof block.url === 'string') return typeof block.text === 'string' ? `<${block.url}|${block.text}>` : `<${block.url}>`
   if (block.type === 'emoji' && typeof block.name === 'string') return `:${block.name}:`
@@ -70,8 +72,18 @@ function blocksText(value: unknown, depth = 0): string {
     return Array.isArray(block[name]) ? list(block[name], '\n') : blocksText(block[name], depth + 1)
   }).filter(Boolean).join('\n')
 }
-/** What a message says in Slack's markup: its text or, for a bot that writes only blocks, theirs. */
-const said = (message: SlackMessage): string => message.text || blocksText(message.blocks)
+const letters = (text: string): string => text.replace(/<[^<>|]*\|([^<>]*)>|<([^<>]*)>|&(?:lt|gt|amp);/g, '$1$2').replace(/[^\p{L}\p{N}]+/gu, '')
+/**
+ * What a message says in Slack's markup. A person's text and blocks say the same; a bot may write a short notice as text and
+ * the rest as blocks, so what only one of them says is kept from both.
+ */
+function said(message: SlackMessage): string {
+  const text = message.text ?? ''
+  if (text && !message.bot_id && message.subtype !== 'bot_message') return text
+  const blocks = blocksText(message.blocks)
+  if (letters(text).includes(letters(blocks))) return text || blocks
+  return letters(blocks).includes(letters(text)) ? blocks : `${text}\n${blocks}`
+}
 /** What Slack puts in an attachment's fallback when it holds only blocks. */
 const NO_PREVIEW = '[no preview available]'
 

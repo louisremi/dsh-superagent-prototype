@@ -52,33 +52,49 @@ function available(ctx: SourceContext): boolean {
   return false
 }
 
-/** Keeps one live connection while the Source is on; switching it off closes the connection within five seconds. */
+/** How long an old connection may stand in for one that cannot be renewed before that shows as an error. */
+const OVERDUE_MS = 5 * 60_000
+/**
+ * Keeps one live connection while the Source is on, and closes an old one only once the next listens; switching the Source off
+ * closes it within five seconds.
+ */
 async function watch(ctx: SourceContext, signal: AbortSignal, live: Live): Promise<void> {
   await ctx.ready
   // Setup restarts dsh-superagent once it resolves the bot; until then nothing runs.
   if (!available(ctx)) return
-  let retry: number | undefined
-  while (!signal.aborted) {
-    if (!enabled(ctx)) {
-      ctx.report('slack', health('paused', 'sourceOff'))
-      await delay(5000, undefined, { signal }).catch(() => {})
-      continue
+  let current: Connection | undefined, retry: number | undefined, renewing: number | undefined
+  try {
+    while (!signal.aborted) {
+      if (!enabled(ctx)) {
+        await current?.close()
+        current = renewing = retry = undefined
+        ctx.report('slack', health('paused', 'sourceOff'))
+        await delay(5000, undefined, { signal }).catch(() => {})
+        continue
+      }
+      const running = new AbortController(), stop = AbortSignal.any([signal, running.signal])
+      const check = setInterval(() => { if (!enabled(ctx)) running.abort() }, 5000)
+      const stopped = new Promise<never>((_resolve, reject) => { stop.addEventListener('abort', () => { reject(new Error('Stopped')) }, { once: true }) })
+      stopped.catch(() => {})
+      const began = Date.now()
+      let next: Connection | undefined, failure: unknown
+      try {
+        next = connect(ctx, await ctx.commands.withSignal(stop).slackSocket(), signal, live)
+        await Promise.race([next.ready, stopped])
+        const before = current
+        current = next; next = undefined; renewing = undefined
+        await before?.close()
+        await Promise.race([current.ended, stopped])
+        renewing = Date.now()
+      } catch (error) { failure = error; await next?.close() }
+      finally { clearInterval(check) }
+      if (stop.aborted) continue
+      if (failure && (!current?.open() || (renewing !== undefined && Date.now() - renewing > OVERDUE_MS))) ctx.report('slack', { state: 'error', detail: String(failure) })
+      // Slack replaces connections every few hours and says so; only a failure waits longer each time.
+      retry = failure ? consumerRetry(retry, Date.now() - began) : undefined
+      if (retry) await delay(retry, undefined, { signal }).catch(() => {})
     }
-    const running = new AbortController()
-    const check = setInterval(() => { if (!enabled(ctx)) running.abort() }, 5000)
-    const began = Date.now()
-    let failed = false
-    try { await listen(ctx, AbortSignal.any([signal, running.signal]), live) }
-    catch (error) {
-      failed = true
-      if (!signal.aborted && !running.signal.aborted) ctx.report('slack', { state: 'error', detail: String(error) })
-    }
-    finally { clearInterval(check) }
-    if (signal.aborted || running.signal.aborted) continue
-    // Slack replaces connections every few hours and says so; only a failure waits longer each time.
-    retry = failed ? consumerRetry(retry, Date.now() - began) : undefined
-    if (retry) await delay(retry, undefined, { signal }).catch(() => {})
-  }
+  } finally { await current?.close() }
 }
 const READY_MS = 45_000
 /** Node's WebSocket does not show a connection that died silently, so each is replaced after an hour. */
@@ -86,48 +102,54 @@ const LIFETIME_MS = 3600_000
 const FRAME_MAX = 1_048_576
 const FrameSchema = z.looseObject({ type: z.string(), reason: z.string().optional(), envelope_id: z.string().optional(),
   payload: z.looseObject({ event: z.looseObject({ type: z.string(), channel: z.unknown().optional() }).optional() }).optional() })
-/** Listens on one connection until Slack asks for a new one, its hour is over, or `signal` aborts; throws when it fails. */
-async function listen(ctx: SourceContext, signal: AbortSignal, live: Live): Promise<void> {
-  const socket = new WebSocket(await ctx.commands.withSignal(signal).slackSocket())
-  let chain = Promise.resolve(), ready = false
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const listening = () => { ctx.report('slack', { state: 'ready', detail: 'Listening for Slack messages', at: new Date().toISOString() }) }
-      const timer = setTimeout(() => { reject(new Error('Slack Socket Mode did not become ready within 45 seconds')) }, READY_MS)
-      const lifetime = setTimeout(resolve, LIFETIME_MS)
-      const settle = () => { clearTimeout(timer); clearTimeout(lifetime); resolve() }
-      if (signal.aborted) settle()
-      signal.addEventListener('abort', settle, { once: true })
-      socket.addEventListener('error', () => { clearTimeout(timer); clearTimeout(lifetime); reject(new Error(`The Slack Socket Mode connection failed (ready=${ready})`)) })
-      socket.addEventListener('close', event => { clearTimeout(timer); clearTimeout(lifetime); reject(new Error(`Slack closed the Socket Mode connection (${event.code}, ready=${ready})`)) })
-      let failing = false
-      socket.addEventListener('message', event => {
-        // Messages are stored one after the other, in the order Slack sends them.
-        chain = chain.then(async () => {
-          if (signal.aborted) return
-          const text = String(event.data)
-          if (text.length > FRAME_MAX) throw new Error('Slack event exceeds 1 MiB')
-          const frame = FrameSchema.parse(JSON.parse(text))
-          if (frame.type === 'hello') { ready = true; clearTimeout(timer); live.since = Date.now(); listening(); return }
-          if (frame.type === 'disconnect') {
-            // Slack also warns some seconds before it asks for a new connection; the new one takes over at once.
-            if (frame.reason === 'link_disabled') { clearTimeout(lifetime); reject(new Error('Socket Mode is switched off in the Slack app settings')) }
-            else settle()
-            return
-          }
-          const problem = await take(ctx, frame, signal)
-          // Slack sends an envelope again unless it is acknowledged, so that follows the stored Trigger.
-          if (frame.envelope_id && socket.readyState === 1) socket.send(JSON.stringify({ envelope_id: frame.envelope_id }))
-          if (problem) throw new Error(problem)
-          if (failing) { failing = false; listening() }
-        }).catch((error: unknown) => {
-          if (signal.aborted) return
-          failing = true
-          ctx.report('slack', { state: 'error', detail: String(error) })
-        })
-      })
+interface Connection {
+  /** Settles once Slack greets the connection, or it fails before that. */
+  readonly ready: Promise<void>
+  /** Settles when another connection should take over, because Slack asks or the hour is over; rejects when this one failed. */
+  readonly ended: Promise<void>
+  open(): boolean
+  /** Finishes the messages received so far, then closes. */
+  close(): Promise<void>
+}
+/** Opens a connection and takes in its messages until it is closed, also after `ended`, while its replacement connects. */
+function connect(ctx: SourceContext, url: string, signal: AbortSignal, live: Live): Connection {
+  const socket = new WebSocket(url), ready = Promise.withResolvers<void>(), ended = Promise.withResolvers<void>()
+  ready.promise.catch(() => {}); ended.promise.catch(() => {})
+  let chain = Promise.resolve(), greeted = false, failed = false, failing = false
+  const listening = () => { ctx.report('slack', { state: 'ready', detail: 'Listening for Slack messages', at: new Date().toISOString() }) }
+  const fail = (reason: string) => { failed = true; clear(); const error = new Error(reason); ready.reject(error); ended.reject(error) }
+  const timer = setTimeout(() => { fail('Slack Socket Mode did not become ready within 45 seconds') }, READY_MS)
+  const lifetime = setTimeout(() => { ended.resolve() }, LIFETIME_MS)
+  const clear = () => { clearTimeout(timer); clearTimeout(lifetime) }
+  socket.addEventListener('error', () => { fail(`The Slack Socket Mode connection failed (ready=${greeted})`) })
+  socket.addEventListener('close', event => { fail(`Slack closed the Socket Mode connection (${event.code}, ready=${greeted})`) })
+  socket.addEventListener('message', event => {
+    // Messages are stored one after the other, in the order Slack sends them.
+    chain = chain.then(async () => {
+      if (signal.aborted) return
+      const text = String(event.data)
+      if (text.length > FRAME_MAX) throw new Error('Slack event exceeds 1 MiB')
+      const frame = FrameSchema.parse(JSON.parse(text))
+      if (frame.type === 'hello') { greeted = true; clearTimeout(timer); live.since = Date.now(); listening(); ready.resolve(); return }
+      if (frame.type === 'disconnect') {
+        // Slack also warns some seconds before it asks for a new connection; the new one takes over at once.
+        if (frame.reason === 'link_disabled') fail('Socket Mode is switched off in the Slack app settings')
+        else ended.resolve()
+        return
+      }
+      const problem = await take(ctx, frame, signal)
+      // Slack sends an envelope again unless it is acknowledged, so that follows the stored Trigger.
+      if (frame.envelope_id && socket.readyState === 1) socket.send(JSON.stringify({ envelope_id: frame.envelope_id }))
+      if (problem) throw new Error(problem)
+      if (failing) { failing = false; listening() }
+    }).catch((error: unknown) => {
+      if (signal.aborted) return
+      failing = true
+      ctx.report('slack', { state: 'error', detail: String(error) })
     })
-  } finally { socket.close(); await chain }
+  })
+  return { ready: ready.promise, ended: ended.promise, open: () => greeted && !failed && socket.readyState === 1,
+    async close() { clear(); await chain; socket.close() } }
 }
 /** Takes in the message of an envelope; other events are ignored. Returns what makes a message unreadable: it would be so again, so it is acknowledged and reported. */
 async function take(ctx: SourceContext, frame: z.infer<typeof FrameSchema>, signal: AbortSignal): Promise<string | undefined> {
@@ -178,9 +200,16 @@ async function recoverLoop(ctx: SourceContext, signal: AbortSignal, live: Live):
   if (!available(ctx)) { ctx.report('slack-history', health('paused', 'slackBotMissing')); return }
   while (!signal.aborted) {
     const config = enabled(ctx)
-    if (!config) ctx.report('slack-history', health('paused', 'sourceOff'))
+    if (!config) { forget(ctx, []); ctx.report('slack-history', health('paused', 'sourceOff')) }
     else await recoverRound(ctx, config, signal, live)
     await delay(60_000, undefined, { signal }).catch(() => {})
+  }
+}
+/** Drops the cursors of channels not received now, so that one received again starts there and not where it was left. */
+function forget(ctx: SourceContext, received: readonly string[]): void {
+  for (const family of [KV.slack.history, KV.slack.threads]) {
+    const kept = new Set(received.map(id => String(family(id))))
+    for (const name of ctx.state.keys(family)) if (!kept.has(name)) ctx.state.set(name, undefined)
   }
 }
 /** Recovers the listed channels, and the direct messages with a message in the last two weeks, then polls subscribed threads. */
@@ -188,6 +217,7 @@ export async function recoverRound(ctx: SourceContext, config: SlackConfig, sign
   const now = Date.now()
   const directs = Object.fromEntries(Object.entries(ctx.state.get(KV.slack.directs) ?? {}).filter(([, at]) => now - Date.parse(at) < POLL_HORIZON_MS))
   const channels = [...config.channels.map(channel => channel.channelId), ...config.directMessages ? Object.keys(directs) : []]
+  forget(ctx, channels)
   const errors: string[] = []
   const tally = { skipped: 0 }
   for (const channelId of channels) {

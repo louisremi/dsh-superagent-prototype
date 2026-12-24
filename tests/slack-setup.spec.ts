@@ -13,23 +13,30 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); waits.length = 0 
 const identity = { url: 'https://acme.slack.com/', user: 'superagent', user_id: 'UBOT', team_id: 'T1', bot_id: 'BBOT' }
 
 it('checks each minute whether an unreachable Slack answers, and restarts once when it does', async () => {
-  let refusals = 2
+  let refusals = 2, checks = 0, on = (_check: number) => true
   fakeSlack({ 'auth.test': () => refusals-- > 0 ? new Response('', { status: 503 }) : identity, 'apps.connections.open': () => ({ url: 'wss://x.slack.com/' }) })
   const restart = vi.fn(), known = vi.fn<(bot: KnownSlackBot) => void>(), lifetime = new AbortController()
-  const setup = new Setup({ context: { logger: { warn: vi.fn() } } as never, machine: testMachine(), lifetime: lifetime.signal, restart, knownSlack: { get: () => undefined, set: known } })
+  const setup = new Setup({ context: { logger: { warn: vi.fn() } } as never, machine: testMachine(), lifetime: lifetime.signal, restart, slackEnabled: () => { checks++; return on(checks) }, knownSlack: { get: () => undefined, set: known } })
   const { botTokenFile, appTokenFile } = slackBot()
   const wait = () => (setup as unknown as { awaitSlack(config: unknown): Promise<void> }).awaitSlack({ botTokenFile, appTokenFile })
   await wait()
   expect(waits).toEqual([60_000, 60_000, 60_000])
   expect(known).toHaveBeenCalledTimes(1)
   await vi.waitFor(() => { expect(restart).toHaveBeenCalledTimes(1) })
+  // While the Source is off nothing is asked; once it is switched on, the wait goes on.
+  const slack = fakeSlack({ 'auth.test': () => identity, 'apps.connections.open': () => ({ url: 'wss://x.slack.com/' }) })
+  checks = 0; on = check => { expect(slack.requests).toEqual([]); return check > 3 }
+  await wait()
+  expect(checks).toBe(4)
+  await vi.waitFor(() => { expect(restart).toHaveBeenCalledTimes(2) })
+  on = () => true
   // A refusal is final and shown in place of the outage.
   fakeSlack({ 'auth.test': () => ({ error: 'account_inactive' }) })
   await wait()
   expect(setup.slackProblem).toMatchObject({ code: 'slackAuthFailed' })
   lifetime.abort()
   await wait()
-  expect(restart).toHaveBeenCalledTimes(1)
+  expect(restart).toHaveBeenCalledTimes(2)
 })
 it('starts work without waiting longer than 20 seconds for an allowed list a Source is slow to give', async () => {
   const real = globalThis.setTimeout
