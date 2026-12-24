@@ -87,7 +87,7 @@ describe('resolveSeedPlan', () => {
         DSH_SUPERAGENT_EVAL_MODEL: 'deepseek-official/deepseek-chat',
         DSH_SUPERAGENT_EXECUTOR_MODEL: 'deepseek-official/deepseek-reasoner:high',
         DSH_SUPERAGENT_MAX_WORKERS: '2',
-        DSH_SUPERAGENT_SELF_REVIEW_ROUNDS: '0',
+        DSH_SUPERAGENT_MAX_SELF_REVIEW_ROUNDS: '0',
         DSH_SUPERAGENT_COMMIT_AUTHOR: 'arkanecloud-agent <1+arkanecloud-agent@users.noreply.github.com>',
         DSH_SUPERAGENT_DISCLOSURE_LINE: 'Automated PR by Arkane agent.',
       },

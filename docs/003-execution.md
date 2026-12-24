@@ -85,15 +85,17 @@ These wrappers and directories establish defaults, not a security boundary. A wo
 Before it reports `ready`, an Executor that changed code has the change reviewed by a reviewer that does not share its context. `selfReviewRounds` in the Execution settings limits the rounds per pull request, from 0 to 5; the default is 3, and 0 turns the review off.
 
 1. The Executor opens its pull request as a draft, or normally where the repository refuses drafts.
-2. Each round is a new run of `ocr review` ([OpenCodeReview](https://github.com/alibaba/open-code-review)) with the model configured for it, given the original request and the base and head commits.
-3. Where `ocr` is missing, has no model or keeps failing, a new subagent on the Executor's model does the round instead, and the posted review ends by saying so.
+2. Each round is a new run of `ocr review` ([OpenCodeReview](https://github.com/alibaba/open-code-review)) with the model configured for it, given the original request, shortened when it is longer than `ocr` accepts, and the base and head commits.
+3. A new subagent on the Executor's model reviews the code files `ocr` leaves out, such as tests, unsupported types and very large diffs. Where `ocr` is missing, has no model or keeps failing, it reviews the whole change. The posted review ends by saying what `ocr` did not review.
 4. The Executor posts each round as one GitHub review with event `COMMENT`, naming the round and the reviewed commit, with one inline comment per finding. A round without findings is posted too.
 5. It checks each finding, then fixes it and resolves the thread, or declines it with a reason there.
 6. Another round starts only when code changed in response. Then the Executor marks the pull request ready for review, follows CI and reports `ready`.
 
 The posted reviews are the record of the rounds, so a restarted or follow-up Executor continues the count. The GitHub Source ignores what the agent account posts, so these reviews start no Ticket and wake no Executor; people's replies in their threads arrive as usual.
 
-`ocr review` runs as a background job, so the 30-minute limit above applies after the Executor's turn ends. A run that is cut off is resumed once.
+`ocr review` runs as a background job. A job killed at the 30-minute limit above does not wake the Executor, so the prompt gives each run 25 minutes: it then ends by itself, which wakes the Executor, and is resumed once.
+
+Turning the review off while a Ticket is under way still lets the Executor mark its draft ready for review.
 
 The review is not an approval: it does not count towards required approvals or auto-merge, and external review bots keep their own limit of three rounds. It is an instruction in the prompt. The host does not check that it ran and accepts a `ready` Report without it.
 
