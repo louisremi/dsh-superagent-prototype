@@ -15,18 +15,9 @@ interface Jobs {
 }
 /** What the Executor uses of DSH's subagents: joining a worker's subagents that work, listing them, and stopping them. */
 interface Subagents {
-  /** DSH 0.4+: join progressing work in the subagent tree rooted at `root`. */
-  waitForTreeWork?(root: Agent): Promise<boolean>
-  /** DSH 0.2–0.3: join progressing work of `parent`'s direct children. */
-  waitForChildren?(parent: Agent): Promise<boolean>
-  /** DSH 0.4+: list reachable descendants in the subagent tree. */
-  listDescendants?(rootSessionId: SessionId, signal?: AbortSignal): Promise<readonly { kind?: string; id: string; activity?: string }[]>
-  /** DSH 0.2–0.3: list direct children of `parentSessionId`. */
-  listChildren?(parentSessionId: string): Promise<readonly { id: string }[]>
-  /** DSH 0.2–0.3: release specific children without closing parent subagent admission. */
-  drainChildren?(parent: Agent, childIds: readonly string[]): Promise<void>
-  /** DSH 0.4+ (and earlier): interrupt one live subagent without closing parent subagent admission. */
-  interrupt?(targetSessionId: SessionId, authority: { kind: 'user' } | { kind: 'ancestor'; agent: Agent }): void
+  waitForTreeWork(root: Agent): Promise<boolean>
+  listDescendants(rootSessionId: SessionId): Promise<readonly ({ kind: 'child'; id: SessionId; activity: 'running' | 'inactive' } | { kind: 'diagnostic'; id: SessionId })[]>
+  interrupt(targetSessionId: SessionId, authority: { kind: 'user' }): void
 }
 /** How long a stop waits for a killed job to end, collecting its end so the worker is not woken to hear of it. */
 const KILL_WAIT_MS = 10_000
@@ -56,15 +47,9 @@ export const cancelled = new WeakSet<Agent>()
 /** The pending join of each worker's subagents, which DSH cannot cancel, so a later look joins the same one. */
 const joins = new WeakMap<Agent, Promise<boolean>>()
 function childrenEnd(subagents: Subagents, agent: Agent): Promise<boolean> {
-  const wait = typeof subagents.waitForTreeWork === 'function'
-    ? () => subagents.waitForTreeWork!(agent)
-    : typeof subagents.waitForChildren === 'function'
-      ? () => subagents.waitForChildren!(agent)
-      : undefined
-  if (!wait) return Promise.resolve(false)
   let join = joins.get(agent)
   if (!join) {
-    join = wait().finally(() => { joins.delete(agent) })
+    join = subagents.waitForTreeWork(agent).finally(() => { joins.delete(agent) })
     joins.set(agent, join)
   }
   return join
@@ -156,36 +141,19 @@ export async function collectJob(ctx: Context, sessionId: string, job: { id: str
 export async function stopSubagents(ctx: Context, agent: Agent, keepInbox = false): Promise<void> {
   const subagents = subagentsOf(ctx)
   if (!subagents) return
-  if (typeof subagents.drainChildren === 'function' && typeof subagents.listChildren === 'function') {
-    // DSH 0.2–0.3: the catalog lists every subagent the Session had; one that ended has no agent.
-    const live = (await subagents.listChildren(agent.id)).map(child => child.id).filter(id => ctx.agents.get(id as SessionId))
-    if (!live.length) return
-    try { await until(subagents.drainChildren(agent, live), undefined, DRAIN_LIMIT_MS) }
-    finally {
-      if (agent.status !== 'idle') cancelled.add(agent)
-      agent.cancel({ kind: 'user' }, { keepInbox })
-      await until(agent.whenIdle(), undefined, DRAIN_LIMIT_MS)
-    }
-    return
-  }
-  if (typeof subagents.listDescendants !== 'function') return
-  // DSH 0.4+: `drainDescendants` permanently closes subagent admission for the live root Agent, so interrupt each live
-  // descendant instead (and drop any parked inbox on local children so they settle), then await the tree to settle.
-  const entries = await subagents.listDescendants(agent.id as SessionId)
-  const live = entries
-    .filter(entry => (entry.kind === undefined || entry.kind === 'child')
-      && (entry.activity === 'running' || ctx.agents.get(entry.id as SessionId) !== undefined))
+  // `drainDescendants` closes the live root Agent to new subagents for good, so interrupt each live descendant instead, drop
+  // the parked inbox that would keep it resident, and wait for the tree to settle.
+  const live = (await subagents.listDescendants(agent.id))
+    .filter(entry => entry.kind === 'child' && (entry.activity === 'running' || ctx.agents.get(entry.id)))
     .map(entry => entry.id)
   if (!live.length) return
   try {
     const failures: unknown[] = []
     for (const id of live) {
       try {
-        subagents.interrupt?.(id as SessionId, { kind: 'user' })
-        const child = ctx.agents.get(id as SessionId)
-        if (child?.inbox && (child.inbox.nextTurn.length > 0 || child.inbox.nextStep.length > 0)) {
-          child.cancel({ kind: 'user' }, { keepInbox: false })
-        }
+        subagents.interrupt(id, { kind: 'user' })
+        const child = ctx.agents.get(id)
+        if (child && (child.inbox.nextTurn.length || child.inbox.nextStep.length)) child.cancel({ kind: 'user' }, { keepInbox: false })
       } catch (error) {
         failures.push(error)
       }

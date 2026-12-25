@@ -1,5 +1,6 @@
 /** Serves paginated context resources to orchestrator_read so large bodies stay out of model prompts until requested. */
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-api-settings-controller'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import { UserError, key, latestReport, reached, runningAssignment, threadKey, type Ticket, type Trigger } from '../core/index.ts'
 import { allowedSender } from '../policy.ts'
@@ -16,7 +17,6 @@ import { builtInParts, defaultPrompts } from './prompts.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Commands } from '../infra/commands.ts'
 import type { Prompts } from './prompts.ts'
-import { modelCatalog } from './role-models.ts'
 import type { Sessions } from './sessions.ts'
 import type { Settings } from './settings.ts'
 import { KV } from '../kv.ts'
@@ -114,9 +114,6 @@ const triggerLine = (trigger: Trigger) => ({ trigger_id: trigger.id, actor: trig
   preview: preview(trigger.text), chars: trigger.text.length, read: `trigger/${trigger.id}` })
 async function transcript(host: ResourceHost, ticketId: string): Promise<readonly SessionEvent[]> {
   const sessionId = workerSessionId(ticketId) as SessionId
-  const controller = host.context.sessionController as { inspect?: (id: SessionId) => Promise<{ events: readonly SessionEvent[] }> }
-  if (typeof controller.inspect === 'function') return (await controller.inspect(sessionId)).events
-  // DSH 0.4+ removed `sessionController.inspect()`; read the flushed event log directly from `sessionPersistence`.
   await host.context.sessionPersistence.flush()
   await using handle = await host.context.sessionPersistence.open(sessionId, 'read')
   const events: SessionEvent[] = []
@@ -204,13 +201,13 @@ const ROUTES: readonly Route[] = [
     return text(read, body)
   }],
   ['models', async read => {
-    const host = main(read), catalog = await modelCatalog(host.context), settings = host.store.settings()
+    const host = main(read), catalog = await host.context.modelController.catalog(), settings = host.store.settings()
     const roles = { orchestrator: settings.eval.model, worker: settings.executor.model }
     return { default: catalog.default, roles, failures: catalog.failures,
       providers: catalog.groups.map(group => ({ id: group.id, name: group.name, count: group.models.length, read: `models/${group.id}` })) }
   }],
   ['models/', async read => {
-    const models = (await modelCatalog(main(read).context)).groups.find(group => group.id === read.rest)?.models
+    const models = (await main(read).context.modelController.catalog()).groups.find(group => group.id === read.rest)?.models
     if (!models) throw new Error('Unknown model provider')
     return list(read, (offset, count) => models.slice(offset, offset + count))
   }],
