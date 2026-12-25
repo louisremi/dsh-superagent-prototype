@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { THREAD_FILTERS, TICKET_FILTERS, type Api, type ApiResponse, type RouteParams } from './api.ts'
 import { sourceSkills } from './context.ts'
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 import { PromptConflict, SKILL_NAME, SKILL_PREFIX, TEAM_SECTIONS, builtInBase, builtInParts, defaultPrompts, savePrompts, type Prompts }
   from './prompts.ts'
 import { policyVersion } from '../policy.ts'
@@ -253,20 +253,13 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
   if (ctx.webServer.host !== '127.0.0.1') throw new Error('Orchestrator management requires a loopback Web server')
   const table = routes(runtime)
   const disposers = [
-    ctx.webServer.register({ kind: 'prefix', path: '/orchestrator', handler: async (req, res, peer?: { principal: { kind: string } }) => {
+    ctx.webServer.register({ kind: 'prefix', path: '/orchestrator', handler: async (req, res, peer) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       if (!url.pathname.startsWith('/orchestrator/api/')) { res.writeHead(404); res.end(); return }
-      if (!sameOrigin(req, ctx.webServer.port)) { json(res, 403, { error: 'Same-origin management request required' }); return }
-      if (peer) {
-        // DSH 0.2.3+ admits the request and passes its signed-in Peer: only the owner manages the orchestrator.
-        if (peer.principal.kind !== 'owner') { json(res, 403, { error: 'DSH owner required' }); return }
-      } else {
-        // Hosts before 0.2.3 verify the login cookie through the connection service.
-        const connection = (ctx as Context & { connection?: { requestRejection(request: Pick<IncomingMessage, 'headers'>): 401 | 403 | undefined } }).connection
-        if (typeof connection?.requestRejection !== 'function') { json(res, 503, { error: 'DSH authentication unavailable' }); return }
-        const rejection = connection.requestRejection(req)
-        if (rejection !== undefined) { json(res, rejection, { error: 'DSH authentication required' }); return }
-      }
+      const port = ctx.webServer.port
+      if (port === undefined || !sameOrigin(req, port)) { json(res, 403, { error: 'Same-origin management request required' }); return }
+      // DSH admits only signed-in Peers to this route; of those, only the owner manages the orchestrator.
+      if (peer?.principal.kind !== 'owner') { json(res, 403, { error: 'DSH owner required' }); return }
       try {
         await runtime.ready
         const route = match(table, req.method ?? 'GET', url.pathname.slice('/orchestrator/api/'.length).split('/'))

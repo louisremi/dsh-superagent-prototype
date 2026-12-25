@@ -11,11 +11,11 @@ type Handler = (req: unknown, res: unknown, peer?: unknown) => Promise<void>
 type Headers = Record<string, string | undefined>
 /**
  * Mount management HTTP routes on a fake web server and return a request helper that includes default panel headers.
- * `authenticated` drives the pre-0.2.3 connection fallback (null: no connection service); `peer` is what DSH 0.2.3+ passes.
+ * `peer` is the signed-in Peer DSH admits the request with.
  */
-function serve(runtime: Partial<Record<keyof HttpHost, unknown>>, host = '127.0.0.1', authenticated: boolean | null = true, peer?: { principal: { kind: string } }) {
+function serve(runtime: Partial<Record<keyof HttpHost, unknown>>, host = '127.0.0.1', peer: { principal: { kind: string } } | undefined = { principal: { kind: 'owner' } }) {
   let handler: Handler = async () => {}
-  const ctx = { connection: authenticated === null ? undefined : { requestRejection: () => authenticated ? undefined : 401 }, webServer: { host, port: 3082, register: (route: { handler: Handler }) => { handler = route.handler; return () => {} } } }
+  const ctx = { webServer: { host, port: 3082, register: (route: { handler: Handler }) => { handler = route.handler; return () => {} } } }
   registerHttp(ctx as never, { ready: Promise.resolve(), ...runtime } as unknown as HttpHost)
   return async (method: string, path: string, body?: unknown, headers: Headers = {}) => {
     let status = 0, text = ''
@@ -146,18 +146,12 @@ it('answers a prompt save that lost a race with 409, and a settings body over 12
   expect(saves).toEqual([])
 })
 
-it('requires DSH authentication before reading or mutating management state', async () => {
-  for (const [authenticated, status] of [[false, 401], [null, 503]] as const) {
-    const call = serve({}, '127.0.0.1', authenticated)
-    expect(await call('GET', 'state')).toMatchObject({ status })
-    expect(await call('POST', 'executor/resume')).toMatchObject({ status })
-  }
-})
-
-it('answers only the owner Peer that DSH 0.2.3+ passes, without consulting the connection fallback', async () => {
+it('answers only the owner Peer before reading or mutating management state', async () => {
   const runtime = { sessions: { delivery: async () => 'injected' }, engine: { unsubscribe: () => true } }
-  const owner = serve(runtime, '127.0.0.1', false, { principal: { kind: 'owner' } })
-  expect(await owner('POST', 'threads/github%3A1/unsubscribe')).toMatchObject({ status: 200 })
-  const viewer = serve(runtime, '127.0.0.1', true, { principal: { kind: 'share-viewer' } })
-  expect(await viewer('POST', 'threads/github%3A1/unsubscribe')).toEqual({ status: 403, body: { error: 'DSH owner required' } })
+  expect(await serve(runtime)('POST', 'threads/github%3A1/unsubscribe')).toMatchObject({ status: 200 })
+  for (const peer of [{ principal: { kind: 'share-viewer' } }, null]) {
+    const call = serve(runtime, '127.0.0.1', peer as never)
+    expect(await call('GET', 'state')).toEqual({ status: 403, body: { error: 'DSH owner required' } })
+    expect(await call('POST', 'threads/github%3A1/unsubscribe')).toEqual({ status: 403, body: { error: 'DSH owner required' } })
+  }
 })
