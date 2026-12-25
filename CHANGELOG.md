@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- **`scripts/dsh-superagent` on DSH 0.4 and Node 24:** `status` reported a healthy service as stopped, so monitoring could restart it, `start` could launch a second DSH and `stop` signalled nothing. The script now recognises DSH when Node 24 names its process `MainThread` on Linux, and signs in to DSH with the login URL in the service's startup log, which it never prints or sends through a proxy. A running service it cannot sign in to, such as one started outside the script, exits with 2 and a `login` entry under `errors` instead of 1; run `scripts/dsh-superagent restart` once, while no Executor is in the middle of a turn, to put it under the script ([#34](https://github.com/louisremi/dsh-superagent-prototype/issues/34)).
+- **`scripts/dsh-superagent` on DSH 0.4 and Node 24:** `status` reported a healthy service as stopped, so monitoring could restart it, `start` could launch a second DSH and `stop` signalled nothing. The script now recognises DSH when Node 24 names its process `MainThread` on Linux, and signs in to DSH with the login URL in the service's startup log, which it never prints or sends through a proxy. A running service it cannot sign in to, such as one started outside the script, exits with 2 and a `login` entry under `errors` instead of 1; run `scripts/dsh-superagent restart` once, while no Executor is in the middle of a turn, to put it under the script ([#34](https://github.com/louisremi/dsh-superagent-prototype/issues/34), [#35](https://github.com/louisremi/dsh-superagent-prototype/pull/35), [`44e56dd`](https://github.com/louisremi/dsh-superagent-prototype/commit/44e56dd)).
 
 ## [v0.1.0-augmented.6] - 2026-12-17
 
