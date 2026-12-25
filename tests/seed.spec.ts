@@ -1,5 +1,5 @@
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,7 +9,7 @@ import { Prompts, builtInBase, builtInParts, defaultPrompts } from '../src/app/p
 import { Store } from '../src/app/store.ts'
 import { KV } from '../src/kv.ts'
 import { SettingsSchema } from '../src/policy.ts'
-import { DEFAULT_BRANCH_PREFIX, DEFAULT_GITHUB_CLI, DEFAULT_TICKET_ROOT_NAME, defaultPrepareCommand, exportFromDatabase, initConfigDir, parseRoleModel, resolveSeedPlan, writeSeedDatabase } from '../src/seed.ts'
+import { DEFAULT_BRANCH_PREFIX, DEFAULT_GITHUB_CLI, DEFAULT_TICKET_ROOT_NAME, checkConfigDir, defaultPrepareCommand, exportFromDatabase, initConfigDir, parseRoleModel, resolveSeedPlan, seedBesideConfigDir, writeSeedDatabase } from '../src/seed.ts'
 
 const dirs: string[] = []
 function tempDir(): string {
@@ -461,6 +461,66 @@ describe('seeding beside existing files', () => {
     store.close()
     expect(() => exportFromDatabase(db, join(dir, 'config'))).toThrow(/feishu\.yaml.*readPageSize/)
     expect(existsSync(join(dir, 'config'))).toBe(false)
+  })
+})
+
+describe('a config folder supplied before the first start', () => {
+  const run = (args: string[], env: Record<string, string> = {}) => spawnSync(process.execPath, ['--experimental-transform-types', '--no-warnings',
+    fileURLToPath(new URL('../src/seed.ts', import.meta.url)), ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } })
+  const pausedIn = (db: string) => { const store = new Store(db); try { return store.paused() } finally { store.close() } }
+
+  it('is checked and left alone, and starts unpaused unless a pause is asked for', () => {
+    const dir = tempDir(), configDir = initConfigDir(join(dir, 'git'))
+    const files = () => readdirSync(configDir, { recursive: true, withFileTypes: true }).filter(file => file.isFile())
+      .map(file => [join(file.parentPath, file.name), readFileSync(join(file.parentPath, file.name), 'utf8')])
+    const before = files()
+    for (const [env, paused] of [[{}, false], [{ DSH_SUPERAGENT_PAUSED: 'true' }, true], [{ DSH_SUPERAGENT_PAUSED: 'false' }, false]] as const) {
+      const db = join(dir, `${JSON.stringify(env).length}-${paused}.sqlite`)
+      seedBesideConfigDir(db, resolveSeedPlan({ env }), configDir)
+      expect(pausedIn(db)).toBe(paused)
+    }
+    const db = join(dir, 'file.sqlite')
+    seedBesideConfigDir(db, resolveSeedPlan({ seedJson: { paused: true } }), configDir)
+    expect(pausedIn(db)).toBe(true)
+    expect(files()).toEqual(before)
+  })
+  it('creates no database when dsh-superagent would refuse the folder', () => {
+    const dir = tempDir(), configDir = initConfigDir(join(dir, 'git')), db = join(dir, 'db.sqlite')
+    writeFileSync(join(configDir, 'eval.yaml'), 'mode: sometimes\n')
+    expect(() => seedBesideConfigDir(db, resolveSeedPlan({}), configDir)).toThrow(/eval\.yaml.*mode/)
+    rmSync(join(configDir, 'eval.yaml'))
+    expect(() => seedBesideConfigDir(db, resolveSeedPlan({}), configDir)).toThrow(/missing required file\(s\): eval\.yaml/)
+    expect(existsSync(db)).toBe(false)
+  })
+  it('--check reports what is only logged at startup', () => {
+    const configDir = initConfigDir(join(tempDir(), 'git')), overrides = join(configDir, 'prompts', 'overrides', 'runtime')
+    expect(checkConfigDir(configDir)).toEqual([])
+    mkdirSync(overrides, { recursive: true })
+    writeFileSync(join(overrides, 'wrok.md'), 'Typo.\n')
+    writeFileSync(join(overrides, 'policy.md'), 'No placeholders.\n')
+    expect(checkConfigDir(configDir)).toEqual([expect.stringMatching(/wrok\.md names no built-in/), expect.stringMatching(/policy\.md lacks /)])
+  })
+  it('works through the CLI on a read-only folder, and names the variables without effect', { timeout: 60_000 }, () => {
+    const dir = tempDir(), configDir = initConfigDir(join(dir, 'git')), db = join(dir, 'state.sqlite')
+    const folders = [configDir, join(configDir, 'sources')]
+    for (const path of folders) chmodSync(path, 0o500)
+    try {
+      expect(run(['--check', configDir])).toMatchObject({ status: 0, stdout: JSON.stringify({ configDir, warnings: [] }) + '\n' })
+      const env = { DSH_SUPERAGENT_CONFIG_DIR: configDir, DSH_SUPERAGENT_EVAL_MODE: 'auto', DSH_SUPERAGENT_GITHUB_REPOSITORY: 'acme/widgets' }
+      expect(run(['--write', db], env)).toMatchObject({ status: 1, stderr: expect.stringContaining('already contains config files') as string })
+      const seeded = run(['--write', db, '--keep-config'], env)
+      expect(seeded.status).toBe(0)
+      expect(seeded.stderr).toContain('no effect: DSH_SUPERAGENT_EVAL_MODE\n')
+      expect(pausedIn(db)).toBe(false)
+    } finally { for (const path of folders) chmodSync(path, 0o700) }
+    // Without a folder, --keep-config seeds one as --write does.
+    const fresh = join(dir, 'fresh', 'db.sqlite')
+    expect(run(['--write', fresh, '--keep-config', '--workspace-root', dir]).status).toBe(0)
+    expect(pausedIn(fresh)).toBe(true)
+    expect(existsSync(join(dir, 'fresh', 'config', 'policy.yaml'))).toBe(true)
+    expect(run(['--write', fresh, '--keep-config', '--force']).status).toBe(1)
+    writeFileSync(join(configDir, 'policy.yaml'), '')
+    expect(run(['--check', configDir])).toMatchObject({ status: 1, stderr: expect.stringContaining('policy.yaml') as string })
   })
 })
 
