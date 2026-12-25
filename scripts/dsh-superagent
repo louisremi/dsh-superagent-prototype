@@ -2,8 +2,8 @@
 """Manage a local dsh-superagent service (one DSH profile, default `superagent`) without affecting other tmux sessions.
 
 `status`, `start`, and `restart` exit 0 while the service runs normally; 1 when it is stopped, duplicated, unreachable, or
-reporting a runtime error, which `restart` may fix; 2 when it runs while a component such as a Source reports an error;
-and 3 when it runs and waits for setup. A restart fixes neither 2 nor 3: they need a person.
+reporting a runtime error, which `restart` may fix; 2 when it runs while a component such as a Source reports an error,
+or while DSH refuses this script's login so its health is unknown; and 3 when it runs and waits for setup. A restart fixes neither 2 nor 3: they need a person.
 """
 
 import argparse
@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -63,14 +64,19 @@ def ps(*options, check=False):
             yield int(parts[0]), parts[1], parts[2].split()
 
 
+def is_dsh(name, args):
+    """Return whether a process is DSH or Node; Node 24 names its main thread `MainThread` on Linux, which `ucomm` then shows instead of `node`."""
+    return name in ('node', 'dsh', 'MainThread') or os.path.basename(args[0]) in ('node', 'dsh')
+
+
 def running(pid, profile):
     """Return whether `pid` is currently running the DSH service for `profile` (`ps -p` returns nothing once exited)."""
-    return any(found == pid and name in ('node', 'dsh') and serves(args, profile) for found, name, args in ps('-p', str(pid)))
+    return any(found == pid and is_dsh(name, args) and serves(args, profile) for found, name, args in ps('-p', str(pid)))
 
 
 def processes(profile):
     """Return PIDs of all running DSH service processes for `profile`, including instances started outside this script and the recorded `service.pid` while still running."""
-    found = [pid for pid, name, args in ps('-ax', check=True) if name in ('node', 'dsh') and serves(args, profile)]
+    found = [pid for pid, name, args in ps('-ax', check=True) if is_dsh(name, args) and serves(args, profile)]
     try:
         pid = int((control(profile) / 'service.pid').read_text())
     except (OSError, ValueError):
@@ -78,13 +84,59 @@ def processes(profile):
     return found + [pid] if pid not in found and running(pid, profile) else found
 
 
-def state(url):
-    """Fetch health and setup status from the management API, or return None if unreachable."""
-    request = urllib.request.Request(url.rstrip('/') + '/orchestrator/api/state',
-                                     headers={'x-orchestrator-request': '1'})
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Return a redirect as the answer; the one from `/connect` carries the cookie and leads to a WebSocket route."""
+
+    def redirect_request(self, *_):
+        return None
+
+
+# No proxy: the service is local, and a proxy from the environment would receive its login token.
+HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+ENTRY_URL = re.compile(r'dsh\b[^:]*: https?://\S*[?&]token=([^&#\s]+)')
+LOGIN = 'login'
+LOGIN_REFUSED = ('DSH answers but refuses this script\'s login, so its health is unknown. The script signs in with the URL DSH prints '
+                 'in the log under .artifacts/, which it finds only for a service it started. `restart` starts it that way.')
+
+
+def login(url, profile):
+    """Exchange the token in the newest log of `profile` for an API cookie, or return None if there is no token or DSH refuses it."""
+    logs = profile_logs(profile)
+    if not logs:
+        return None
+    with logs[-1].open(encoding='utf-8', errors='replace') as log:
+        token = next((found[1] for found in map(ENTRY_URL.match, log) if found), None)
+    if token is None:
+        return None
     try:
-        with urllib.request.urlopen(request, timeout=2) as response:
-            value = json.load(response)
+        HTTP.open(url + '/connect?token=' + urllib.parse.quote(urllib.parse.unquote(token), safe=''), timeout=2).close()
+    except urllib.error.HTTPError as answer:
+        with answer:
+            return answer.headers.get('set-cookie', '').split(';')[0] or None if answer.code == 302 else None
+    return None
+
+
+def fetch(url, cookie=None):
+    """Read the management API's state, signed in when `cookie` is given."""
+    headers = {'x-orchestrator-request': '1', **({'cookie': cookie} if cookie else {})}
+    with HTTP.open(urllib.request.Request(url + '/orchestrator/api/state', headers=headers), timeout=2) as response:
+        return json.load(response)
+
+
+def state(url, profile):
+    """Fetch health and setup status from the management API; None if unreachable, and only a `login` error if DSH answers but refuses the login."""
+    url = url.rstrip('/')
+    try:
+        try:
+            value = fetch(url)
+        except urllib.error.HTTPError as refusal:
+            refusal.close()
+            if refusal.code != 401:
+                raise
+            cookie = login(url, profile)
+            if cookie is None:
+                return {'health': {}, 'errors': {LOGIN: LOGIN_REFUSED}, 'setup': None, 'feishu': None, 'slack': None}
+            value = fetch(url, cookie)
         # Keys omitted by another version read as empty so the service is not mistaken for unreachable.
         health, setup = value.get('health') or {}, value.get('setup') or {}
         entries = {name: entry if isinstance(entry, dict) else {} for name, entry in health.items()}
@@ -104,6 +156,11 @@ def runtime_up(current):
     return current is not None and current['health'].get('runtime') in ('ready', 'paused')
 
 
+def refused(current):
+    """Return whether DSH answers but refuses this script's login."""
+    return current is not None and LOGIN in current['errors']
+
+
 def part_errors(current):
     """Return non-runtime components that are in an error state."""
     return {name: detail for name, detail in sorted(current['errors'].items()) if name != 'runtime'}
@@ -111,7 +168,12 @@ def part_errors(current):
 
 def outcome(pids, current):
     """Compute the CLI exit code from running PIDs and management API state."""
-    if len(pids) != 1 or not runtime_up(current):
+    if len(pids) != 1:
+        return 1
+    # The service runs: restarting it on every check because its health cannot be read would interrupt its work.
+    if refused(current):
+        return PART_ERROR
+    if not runtime_up(current):
         return 1
     if current['setup']:
         return SETUP_WAITS
@@ -121,7 +183,7 @@ def outcome(pids, current):
 
 def status(args):
     pids = processes(args.profile)
-    current = state(args.url) if pids else None
+    current = state(args.url, args.profile) if pids else None
     print(json.dumps({'pids': pids, 'cwd': str(ROOT), 'url': args.url,
                       'manually_stopped': stopped(args.profile), 'health': current and current['health'],
                       'errors': current and current['errors'], 'setup': current and current['setup'],
@@ -148,11 +210,15 @@ def stop(args, intentional=True):
     print('dsh-superagent stopped. Automatic recovery is paused until start/restart.' if intentional else 'dsh-superagent stopped.')
 
 
+def profile_logs(profile):
+    """Return the startup logs of `profile`, oldest first."""
+    name = re.compile(re.escape(f'dsh-superagent-{profile}-') + r'\d{8}-\d{6}-\d+\.log')
+    return sorted((path for path in ARTIFACTS.iterdir() if name.fullmatch(path.name)), key=lambda path: path.stat().st_mtime)
+
+
 def prune_logs(profile):
     """Retain only the newest `KEEP_LOGS` log files for `profile`."""
-    name = re.compile(re.escape(f'dsh-superagent-{profile}-') + r'\d{8}-\d{6}-\d+\.log')
-    logs = sorted((path for path in ARTIFACTS.iterdir() if name.fullmatch(path.name)), key=lambda path: path.stat().st_mtime)
-    for path in logs[:-KEEP_LOGS]:
+    for path in profile_logs(profile)[:-KEEP_LOGS]:
         path.unlink(missing_ok=True)
 
 
@@ -167,8 +233,8 @@ def start(args):
             raise RuntimeError('Both dsh and tmux must be on PATH.')
         exists = subprocess.run(['tmux', 'has-session', '-t', '=' + session],
                                 capture_output=True).returncode == 0
-        if state(args.url) is not None:
-            raise RuntimeError('An existing orchestrator answers at this URL; refusing duplicate startup.')
+        if state(args.url, args.profile) is not None:
+            raise RuntimeError('An existing orchestrator or DSH service answers at this URL; refusing duplicate startup.')
         stamp = time.strftime('%Y%m%d-%H%M%S')
         log = ARTIFACTS / f'dsh-superagent-{args.profile}-{stamp}-{os.getpid()}.log'
         log.touch()
@@ -187,9 +253,9 @@ def start(args):
         (control(args.profile) / 'service.pid').write_text(f'{pids[0]}\n')
         print(f'dsh-superagent already running (PID {pids[0]}); no duplicate started.', flush=True)
     (control(args.profile) / 'manually-stopped').unlink(missing_ok=True)
-    deadline = time.monotonic() + args.timeout
+    current, deadline = None, time.monotonic() + args.timeout
     while time.monotonic() < deadline:
-        current = state(args.url)
+        current = state(args.url, args.profile)
         if processes(args.profile) and runtime_up(current):
             code = status(args)
             if current['setup']:
@@ -204,8 +270,14 @@ def start(args):
             for name, detail in part_errors(current).items():
                 print(f'{name} reports an error, which a restart does not fix: {detail}')
             return code
+        # A service started here prints its token within moments; one started elsewhere never writes it to our log.
+        if pids and refused(current):
+            break
         time.sleep(1)
-    status(args)
+    code = status(args)
+    if code == PART_ERROR and refused(current):
+        print(LOGIN_REFUSED)
+        return code
     raise RuntimeError('Startup health check timed out; inspect the log. Any running process was left intact.')
 
 

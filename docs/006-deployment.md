@@ -168,7 +168,9 @@ scripts/dsh-superagent status
 
 `stop` and `restart` request graceful shutdown and wait up to five minutes for Executors. They never force-kill the process or touch other tmux sessions.
 
-`status` prints process ids, health and setup problems. For a different profile or port, use `--profile` and `--url`, or set `DSH_SUPERAGENT_PROFILE` and `DSH_SUPERAGENT_URL`.
+`status` prints process ids, health and setup problems. DeepSeek Harness asks for a login, so the script signs in with the URL that the service prints in its startup log. It cannot do that for a service started outside the script: `status` then exits 2 with a `login` entry under `errors`, and `stop` still works. Run `restart` when no Executor is in the middle of a turn to put the service under the script.
+
+For a different profile or port, use `--profile` and `--url`, or set `DSH_SUPERAGENT_PROFILE` and `DSH_SUPERAGENT_URL`.
 
 `status`, `start` and `restart` exit with one of four codes:
 
@@ -176,7 +178,7 @@ scripts/dsh-superagent status
 | --- | --- |
 | 0 | The service runs normally |
 | 1 | It does not run, runs twice, does not answer, or its runtime reports an error; a restart may fix it |
-| 2 | It runs, but a part other than the runtime, such as a Source or a Policy sync (`sync:<source id>`), reports an error; a restart does not fix it |
+| 2 | It runs, but a part other than the runtime, such as a Source or a Policy sync (`sync:<source id>`), reports an error, which a restart does not fix; or the script cannot sign in to read its health (`login`) |
 | 3 | It runs and waits for setup; a restart does not fix it |
 
 A Source that is still starting counts as normal operation. So does a Feishu or Slack bot that setup could not check.
@@ -185,7 +187,7 @@ A Source that is still starting counts as normal operation. So does a Feishu or 
 
 Each profile stores logs and control files under `.artifacts/`:
 
-- Startup logs: `dsh-superagent-<profile>-<date>-<time>-<pid>.log`, where the pid belongs to the script. The newest 20 are kept.
+- Startup logs: `dsh-superagent-<profile>-<date>-<time>-<pid>.log`, where the pid belongs to the script. The newest 20 are kept. They hold the login URL and are readable by their owner only.
 - Control files: `control/profiles/<profile>/`, containing the stop marker, lock and process id.
 
 Open the URL printed in the log, then choose **Superagent** in the sidebar.
