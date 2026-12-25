@@ -69,6 +69,7 @@ export const SeedFileSchema = z.object({
   executor: z.object({
     model: RoleModelSchema.nullable().optional(),
     maxWorkers: z.number().int().optional(),
+    selfReviewRounds: z.number().int().optional(),
     directory: z.string().optional(),
     prepare: z.string().optional(),
     blockedCommands: z.array(z.string()).optional(),
@@ -94,6 +95,7 @@ export const SEED_ENV_KEYS = [
   'DSH_SUPERAGENT_EVAL_MODEL',
   'DSH_SUPERAGENT_EXECUTOR_MODEL',
   'DSH_SUPERAGENT_MAX_WORKERS',
+  'DSH_SUPERAGENT_MAX_SELF_REVIEW_ROUNDS',
   'DSH_SUPERAGENT_REPO_DIR',
   'DSH_SUPERAGENT_AUTO_CLONE',
   'DSH_SUPERAGENT_PREPARE_COMMAND',
@@ -352,6 +354,7 @@ export function resolveSeedPlan(options: {
   // --- Executor ---
   const envExecModel = readEnv(env, 'DSH_SUPERAGENT_EXECUTOR_MODEL')
   const envMaxWorkers = parseIntEnv(readEnv(env, 'DSH_SUPERAGENT_MAX_WORKERS'), 'DSH_SUPERAGENT_MAX_WORKERS')
+  const envMaxSelfReviewRounds = parseIntEnv(readEnv(env, 'DSH_SUPERAGENT_MAX_SELF_REVIEW_ROUNDS'), 'DSH_SUPERAGENT_MAX_SELF_REVIEW_ROUNDS')
   const envPrepare = env.DSH_SUPERAGENT_PREPARE_COMMAND
   const envBlocked = readEnv(env, 'DSH_SUPERAGENT_BLOCKED_COMMANDS')
   const prepare = envPrepare !== undefined && envPrepare.trim() !== ''
@@ -377,6 +380,9 @@ export function resolveSeedPlan(options: {
     ...envMaxWorkers !== undefined
       ? { maxWorkers: envMaxWorkers }
       : seed?.executor?.maxWorkers !== undefined ? { maxWorkers: seed.executor.maxWorkers } : {},
+    ...envMaxSelfReviewRounds !== undefined
+      ? { selfReviewRounds: envMaxSelfReviewRounds }
+      : seed?.executor?.selfReviewRounds !== undefined ? { selfReviewRounds: seed.executor.selfReviewRounds } : {},
     directory: ticketRoot,
     prepare,
     ...blockedCommands !== undefined ? { blockedCommands } : {},

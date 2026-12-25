@@ -304,6 +304,7 @@ function serializeExecutor(value: Settings['executor']): string {
   const doc = stripNullAndEmpty({
     ...(value.model ? { model: value.model } : {}),
     maxWorkers: value.maxWorkers,
+    selfReviewRounds: value.selfReviewRounds,
     directory: value.directory,
     prepare: value.prepare,
     ...(value.blockedCommands.length ? { blockedCommands: value.blockedCommands } : {}),

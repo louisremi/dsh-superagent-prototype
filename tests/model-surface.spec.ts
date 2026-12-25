@@ -39,7 +39,7 @@ interface Skill { name: string; description: string; content: string }
  * Maximum combined character count of system prompt and tool definitions per role (~5% above baseline).
  * Lower this limit when shrinking model-facing text; raise it only intentionally and explain why in the commit message.
  */
-const BUDGET: Record<Role, number> = { orchestrator: 59_000, worker: 40_500 }
+const BUDGET: Record<Role, number> = { orchestrator: 59_000, worker: 46_000 }
 const PROMPTS = 'prompts/, skills/', TOOLS = 'src/app/tools/', SESSIONS = 'src/app/sessions.ts'
 const NOTICES = 'src/app/notices.ts', LINKS = 'src/app/links.ts', ASSESSMENT = 'src/app/assessment.ts'
 const EXECUTOR = 'src/executor/dsh.ts', ERRORS = 'src/core/errors.ts'
@@ -396,6 +396,29 @@ it.each(['orchestrator', 'worker'] as const)('keeps the %s within its character 
   const definitions = [...toolsOf(role).values()].map(({ name, description, parameters }) => ({ name, description, parameters }))
   const tools = JSON.stringify(definitions).length
   expect(prompt + tools, `${prompt} characters of prompt and ${tools} of tools`).toBeLessThanOrEqual(BUDGET[role])
+})
+
+it('has a worker review its own change in fresh rounds, as many as the settings allow, and leaves the main Session out of it', () => {
+  const work = surfaces.find(surface => surface.where === 'worker prompt runtime/work')!.text
+  // The value is in the prompt: the worker's shell has the host's variables, not the current setting.
+  expect(work).toContain('as DSH_SUPERAGENT_SELF_REVIEW_ROUNDS says in the execution environment section, not in your shell')
+  // Turned off midway, a draft still becomes ready.
+  expect(work).toContain('When it is 0, review the change yourself, mark the ticket\'s PR ready for review if it is a draft the agent account opened')
+  expect(work).toContain('as a draft')
+  // The run ends before the host's 30-minute limit, whose kill does not wake the worker.
+  expect(work).toContain('`timeout --foreground 25m ocr review --from <base sha> --to <head sha>')
+  expect(work).toContain('ocr refuses a request file over 8,000 characters')
+  // GitHub refuses a review of a commit it does not have, or with a comment outside the diff.
+  expect(work).toContain('Commit everything, push it when there is a PR')
+  expect(work).toContain('GitHub refuses the whole review when a line is not in the PR\'s diff')
+  expect(work).toContain('the base sha is `git merge-base HEAD origin/<base branch>`')
+  expect(work).toContain('first handle the threads of earlier rounds that are still unresolved')
+  // What ocr leaves out, or everything without a working ocr, is still reviewed in a fresh context, and the review says so.
+  expect(work).toContain('Start a new subagent on its default model, never messaging an earlier one, for what ocr does not review')
+  expect(work).toContain('End the body with what ocr did not review and why')
+  expect(work).toContain('never enable auto-merge while a self-review is under way or due')
+  expect(host.sections.get(sessions.workerA)!({})).toContain('- DSH_SUPERAGENT_SELF_REVIEW_ROUNDS = "3"')
+  expect(host.sections.get(host.runtime.masterId)!({})).not.toContain('DSH_SUPERAGENT_SELF_REVIEW_ROUNDS')
 })
 
 it('keeps the routing rules in dispatch, which says the main Session may accept the rest of a stop message as new work', () => {

@@ -87,6 +87,7 @@ describe('resolveSeedPlan', () => {
         DSH_SUPERAGENT_EVAL_MODEL: 'deepseek-official/deepseek-chat',
         DSH_SUPERAGENT_EXECUTOR_MODEL: 'deepseek-official/deepseek-reasoner:high',
         DSH_SUPERAGENT_MAX_WORKERS: '2',
+        DSH_SUPERAGENT_MAX_SELF_REVIEW_ROUNDS: '0',
         DSH_SUPERAGENT_COMMIT_AUTHOR: 'arkanecloud-agent <1+arkanecloud-agent@users.noreply.github.com>',
         DSH_SUPERAGENT_DISCLOSURE_LINE: 'Automated PR by Arkane agent.',
       },
@@ -100,6 +101,7 @@ describe('resolveSeedPlan', () => {
     expect(plan.settings.eval.model).toEqual({ provider: 'deepseek-official', model: 'deepseek-chat' })
     expect(plan.settings.executor.model).toEqual({ provider: 'deepseek-official', model: 'deepseek-reasoner', reasoningEffort: 'high' })
     expect(plan.settings.executor.maxWorkers).toBe(2)
+    expect(plan.settings.executor.selfReviewRounds).toBe(0)
     expect(plan.settings.executor.prepare).toBe(defaultPrepareCommand('/workspace/arkanecloud'))
     expect(plan.settings.sources.github).toMatchObject({
       enabled: true,
@@ -181,7 +183,7 @@ describe('resolveSeedPlan', () => {
             github: { allowed: ['alice', { id: 'bob' }], bots: ['dependabot[bot]'] },
           },
         },
-        executor: { maxWorkers: 4, blockedCommands: ['curl'] },
+        executor: { maxWorkers: 4, selfReviewRounds: 1, blockedCommands: ['curl'] },
         prompts: { disclosureLine: false },
       },
       env: {
@@ -202,6 +204,7 @@ describe('resolveSeedPlan', () => {
       bots: [{ id: 'dependabot[bot]' }],
     })
     expect(plan.settings.executor.maxWorkers).toBe(4)
+    expect(plan.settings.executor.selfReviewRounds).toBe(1)
     expect(plan.settings.executor.blockedCommands).toEqual(['curl'])
     expect(plan.prompts?.communication).not.toContain('This is by an automated agent, not a human.')
   })
