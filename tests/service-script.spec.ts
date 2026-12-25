@@ -6,7 +6,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 let root: string
 let server: Server | undefined
@@ -63,6 +63,31 @@ async function answering(state: unknown = READY, always = false): Promise<string
   await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve))
   return `http://127.0.0.1:${(server!.address() as AddressInfo).port}`
 }
+/** Start a mock DSH 0.4: it answers 401 without the cookie that `/connect` gives for `token`. Returns its URL and the requests it got. */
+async function locked(token: string, state: unknown = READY): Promise<{ url: string; requests: string[] }> {
+  const requests: string[] = []
+  server = createServer((request, response) => {
+    if (!existsSync(join(root, 'launched'))) { response.writeHead(503).end(); return }
+    requests.push(request.url!)
+    const url = new URL(request.url!, 'http://dsh.invalid')
+    if (url.pathname === '/connect' && url.searchParams.get('token') === token) {
+      response.writeHead(302, { location: './api/remote.mux', 'set-cookie': 'dsh-auth-x=signed; Path=/; HttpOnly; SameSite=Strict' }).end()
+    } else if (url.pathname === '/orchestrator/api/state' && request.headers.cookie === 'dsh-auth-x=signed') {
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(state))
+    } else response.writeHead(401).end('unauthorized')
+  })
+  await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve))
+  return { url: `http://127.0.0.1:${(server!.address() as AddressInfo).port}`, requests }
+}
+/** Write a startup log of the profile, as a service started by the script does. */
+function startupLog(name: string, text: string, at: number): void {
+  mkdirSync(join(root, '.artifacts'), { recursive: true })
+  const log = join(root, '.artifacts', `dsh-superagent-superagent-${name}.log`)
+  writeFileSync(log, text)
+  utimesSync(log, at, at)
+}
+/** A DSH process as Node 24 shows it on Linux, where `ucomm` is the main thread's name. */
+const node24 = (pid: number) => `${pid} MainThread node --expose-internals /opt/my tools/dsh/lib/bin.js --profile superagent --no-open`
 const status = async (profile: string, url = 'http://127.0.0.1:9') =>
   JSON.parse((await run('status', '--profile', profile, '--url', url)).stdout) as { pids: number[]; manually_stopped: boolean }
 
@@ -195,7 +220,7 @@ time.sleep(30)`], { stdio: 'ignore' })
 it('refuses to start a service while no process runs it but something answers at its URL', async () => {
   const url = await answering(READY, true)
   expect(await run('start', '--url', url, '--timeout', '5'))
-    .toMatchObject({ code: 1, stderr: expect.stringContaining('An existing orchestrator answers at this URL') })
+    .toMatchObject({ code: 1, stderr: expect.stringContaining('answers at this URL; refusing duplicate startup') })
   expect(readFileSync(join(root, 'tmux.log'),
     'utf8').split('---\n').filter(Boolean).map(call => call.split('\n')[0])).toEqual(['has-session'])
 }, 20_000)
@@ -231,4 +256,66 @@ it('does not signal a process that took the recorded service PID, and keeps a st
   processes(service(sleeper(true)))
   expect(await run('stop', '--stop-timeout', '1')).toMatchObject({ code: 1, stderr: expect.stringContaining('Graceful stop timed out') })
   expect(existsSync(join(control('superagent'), 'manually-stopped'))).toBe(true)
+}, 20_000)
+it('finds and stops a DSH process that Node 24 names MainThread, and no other program with the profile in its arguments', async () => {
+  const pid = sleeper()
+  processes(node24(pid), `${sleeper()} tmux: server tmux new-session exec /opt/dsh --profile superagent --no-open`,
+    `${sleeper()} python3 python3 scripts/dsh-superagent --profile superagent status`)
+  expect(await status('superagent')).toMatchObject({ pids: [pid] })
+  expect(await run('stop', '--stop-timeout', '5')).toMatchObject({ code: 0 })
+  expect(() => process.kill(pid, 0)).toThrow()
+}, 20_000)
+it('signs in to DSH with the token in the newest log, and prints the token nowhere', async () => {
+  const { url, requests } = await locked('new-token')
+  writeFileSync(join(root, 'launched'), '')
+  processes(node24(sleeper()))
+  startupLog('20260901-000000-1', 'dsh web: http://127.0.0.1:3082/?token=old-token\n', 1_700_000_000)
+  startupLog('20260902-000000-1', 'loading https://example.com/?token=other\ndsh web: http://127.0.0.1:3082/?token=new-token\n', 1_700_000_001)
+  const checked = await run('status', '--url', url)
+  expect(checked).toMatchObject({ code: 0, stderr: '' })
+  expect(JSON.parse(checked.stdout)).toMatchObject({ health: { runtime: 'ready' }, errors: {} })
+  expect(checked.stdout).not.toContain('new-token')
+  expect(requests).toEqual(['/orchestrator/api/state', '/connect?token=new-token', '/orchestrator/api/state'])
+})
+it('does not send the login token through a proxy from the environment', async () => {
+  const { url } = await locked('new-token')
+  writeFileSync(join(root, 'launched'), '')
+  processes(node24(sleeper()))
+  startupLog('20260902-000000-1', 'dsh web: http://127.0.0.1:3082/?token=new-token\n', 1_700_000_001)
+  const proxied: string[] = []
+  const proxy = createServer((request, response) => { proxied.push(request.url!); response.writeHead(502).end() })
+  await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', resolve))
+  const address = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`
+  vi.stubEnv('http_proxy', address); vi.stubEnv('no_proxy', ''); vi.stubEnv('NO_PROXY', '')
+  try { expect(await run('status', '--url', url)).toMatchObject({ code: 0 }) } finally { vi.unstubAllEnvs(); proxy.close() }
+  expect(proxied).toEqual([])
+})
+it('starts a DSH that asks for a login, waiting for it to print its token', async () => {
+  const { url } = await locked('new-token')
+  const pid = sleeper()
+  writeFileSync(join(root, 'pane'), `${pid}\n`)
+  started(node24(pid))
+  // DSH answers 401 before it prints its entry URL.
+  program('tmux', `case "$1" in has-session) exit 1;; new-*) touch '${root}/launched'; cat '${root}/pane'
+(sleep 1.5; for log in '${root}'/.artifacts/*.log; do echo 'dsh web: http://127.0.0.1:3082/?token=new-token' >> "$log"; done) > /dev/null 2>&1 &
+esac`)
+  expect(await run('start', '--url', url, '--timeout', '10')).toMatchObject({ code: 0, stdout: expect.stringContaining('"runtime": "ready"') })
+}, 20_000)
+it('exits 2, not 1, for a running DSH it cannot sign in to, so a monitor does not restart it', async () => {
+  const { url } = await locked('new-token')
+  writeFileSync(join(root, 'launched'), '')
+  processes(node24(sleeper()))
+  startupLog('20260901-000000-1', 'dsh web: http://127.0.0.1:3082/?token=old-token\n', 1_700_000_000)
+  const checked = await run('status', '--url', url)
+  expect(checked.code).toBe(2)
+  expect(JSON.parse(checked.stdout)).toMatchObject({ health: {}, errors: { login: expect.stringContaining('its health is unknown') } })
+  expect(await run('start', '--url', url, '--timeout', '10'))
+    .toMatchObject({ code: 2, stdout: expect.stringContaining('refuses this script\'s login') })
+}, 20_000)
+it('refuses to start a service while a DSH that asks for a login answers at its URL', async () => {
+  const { url } = await locked('new-token')
+  writeFileSync(join(root, 'launched'), '')
+  expect(await run('start', '--url', url, '--timeout', '5'))
+    .toMatchObject({ code: 1, stderr: expect.stringContaining('answers at this URL; refusing duplicate startup') })
+  expect(readFileSync(join(root, 'tmux.log'), 'utf8')).not.toContain('new-session')
 }, 20_000)
