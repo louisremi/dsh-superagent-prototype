@@ -174,7 +174,7 @@ it('refuses a save or check that would restart into a config folder that does no
 it('leaves the shims of the commands the settings block, however saves of them overlap', async () => {
   h = await startRuntime()
   const { settings, store, machine } = h.runtime
-  const shims = () => readdirSync(join(machine.stateDir, 'worker-bin')).filter(name => name !== 'gh' && name !== 'lark-cli').sort()
+  const shims = () => readdirSync(join(machine.stateDir, 'worker-bin')).filter(name => !['gh', 'lark-cli', 'slack-bot'].includes(name)).sort()
   for (let round = 0; round < 15; round++) {
     const { executor } = store.settings(), revision = store.blockRevision('executor')
     const saves = await Promise.allSettled(['a', 'b', 'c'].map(name =>

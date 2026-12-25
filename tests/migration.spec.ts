@@ -7,7 +7,7 @@ import { SCHEMA_VERSION, Store, type SettingsVersion } from '../src/app/store.ts
 import { Versions } from '../src/app/versions.ts'
 import { KV } from '../src/kv.ts'
 import { basisOf, reasonsOf, withoutCopies } from '../src/app/migration.ts'
-import { composePrompt, defaultPrompts, type PromptVersion } from '../src/app/prompts.ts'
+import { composePrompt, defaultPrompts, PromptConfigSchema, type PromptConfig, type PromptVersion } from '../src/app/prompts.ts'
 import { masterPrompt } from '../src/app/context.ts'
 
 let directory: string
@@ -240,6 +240,19 @@ const opened = (records: Record<string, unknown>) => {
   schema10(path, records)
   return new Store(path)
 }
+
+it('keeps the prompts of a team whose skill has the name of a built-in skill now, under a free name', () => {
+  const team = { ...defaultPrompts(), delivery: 'Our delivery. Load dsh-superagent-slack, not dsh-superagent-slack-bots.', skills: { slack: 'Our channels.', deploy: 'See dsh-superagent-slack.' } }
+  const store = opened({ 'prompt-version:1': { revision: 1, previousRevision: 0, savedAt: '', source: 'web', config: team },
+    ...legacyPrompts(2, { slack: 'Our older channels.', 'slack-team': 'Who is who.' }) })
+  const config = (revision: number) => store.get<{ config: PromptConfig }>(`prompt-version:${revision}`)!.config
+  expect(config(1)).toMatchObject({ delivery: 'Our delivery. Load dsh-superagent-slack-team, not dsh-superagent-slack-bots.',
+    skills: { 'slack-team': 'Our channels.', deploy: 'See dsh-superagent-slack-team.' } })
+  expect(store.get('prompt-version:1')).not.toHaveProperty('legacy')
+  expect(config(2).skills).toMatchObject({ 'slack-team': 'Who is who.', 'slack-team-old': 'Our older channels.' })
+  expect(PromptConfigSchema.safeParse(config(1)).success).toBe(true)
+  store.close()
+})
 
 it('writes a prompt version saved before the team sections in them, keeping its skills and auto-merge threshold, and marks it', () => {
   const store = opened({ ...legacyPrompts(3, { notes: 'Call orchestrator_create_task with event_id, read event/<id>, follow guide/work and guide/release, load dsh-tag-github, cd "$DSH_TAG_DIR".' }) })

@@ -258,7 +258,7 @@ describe('writeSeedDatabase, initConfigDir, exportFromDatabase and CLI', () => {
       expect(store.settings().paused).toBe(false)
       expect(store.settings().policy.rules.some(rule => rule.id === 'pr-review')).toBe(true)
       expect(store.settings().sources.github?.config.observePulls).toBe(true)
-      const prompts = new Prompts(store, () => 100000, () => undefined, () => false)
+      const prompts = new Prompts(store, () => 100000, () => undefined, { feishu: () => false, slack: () => false })
       expect(prompts.current().config.delivery).toContain('Commit as author: Bot <bot@example.invalid>.')
     } finally {
       store.close()

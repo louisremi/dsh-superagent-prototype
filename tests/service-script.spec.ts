@@ -152,6 +152,14 @@ it('exits 2 while a part such as a Source reports an error, which a restart does
   expect(await run('start', '--url', url, '--timeout', '10'))
     .toMatchObject({ code: 2, stdout: expect.stringContaining('github reports an error, which a restart does not fix: bad token') })
 }, 20_000)
+it('says that it runs without Slack when setup refused its tokens', async () => {
+  processes(service(sleeper()))
+  const slack = { health: { runtime: { state: 'ready', detail: '' }, slack: { state: 'paused', detail: '' } },
+    setup: { problem: null, feishuProblem: null, slackProblem: { code: 'slackNotBot', detail: 'Not a bot' } } }
+  const url = await answering(slack, true)
+  expect(JSON.parse((await run('status', '--url', url)).stdout)).toMatchObject({ slack: { code: 'slackNotBot' } })
+  expect(await run('start', '--url', url, '--timeout', '10')).toMatchObject({ code: 0, stdout: expect.stringContaining('runs without Slack: Not a bot') })
+}, 20_000)
 it('exits 3 while the service waits for setup, from status and from start, which a restart does not fix', async () => {
   processes(service(sleeper()))
   const waiting = { health: { runtime: { state: 'paused', detail: '' } },
