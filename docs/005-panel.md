@@ -45,7 +45,7 @@ When `configReadOnly` is enabled (or `configDir` is not writable), **Sources**, 
 
 ## Search
 
-The header search finds Triggers by text, id, Feishu message id or a stored link, such as a GitHub comment URL. A Feishu link missing from the original message becomes searchable only after the host reads it during the current process lifetime.
+The header search finds Triggers by text, id, Feishu message id or a stored link, such as a GitHub comment or Slack message URL. A Feishu link missing from the original message becomes searchable only after the host reads it during the current process lifetime.
 
 Search also finds Threads by references such as `#12` or a GitHub URL, and Tickets by title or a matching Thread.
 

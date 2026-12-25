@@ -307,13 +307,24 @@ export class Settings {
   /**
    * Synchronizes source `id`'s policy section from its external source of truth, saves it to `policy.yaml` when
    * changed, and records the outcome in the `sync:<id>` health entry (scheduling exponential-backoff retries via `retrySync` on failure).
+   * A call during a sync of the same Source joins it. Syncs of different Sources run one after the other: all save the `'policy'` block, and one that another outran would fail.
    * @returns The synchronized policy section for `id`.
    * @throws UserError (`configReadOnly` or `nothingToSync`), `SettingsConflict` if the `'policy'` block changed during synchronization, or the underlying sync error on failure.
    */
   async sync(id: string) {
     if (this.readOnly()) throw new UserError('configReadOnly')
-    const { store, sources } = this.host
     if (!this.syncable().includes(id)) throw new UserError('nothingToSync', { source: id })
+    const running = this.syncing.get(id)
+    if (running) return running
+    const started = (this.syncing.size ? this.lastSync.then(() => this.syncOnce(id)) : this.syncOnce(id)).finally(() => { this.syncing.delete(id) })
+    this.lastSync = started.catch(() => { /* The caller and the health entry have the failure. */ })
+    this.syncing.set(id, started)
+    return started
+  }
+  private lastSync: Promise<unknown> = Promise.resolve()
+  private readonly syncing = new Map<string, ReturnType<Settings['syncOnce']>>()
+  private async syncOnce(id: string) {
+    const { store, sources } = this.host
     const health = this.syncHealth(id)
     try {
       const revision = store.blockRevision('policy')
