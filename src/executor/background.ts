@@ -23,6 +23,10 @@ interface Subagents {
 const KILL_WAIT_MS = 10_000
 /** How long a release of subagents may take; it can hold up a shutdown, so DSH's own callers bound it too. */
 const DRAIN_LIMIT_MS = 10_000
+/** How long a release waits for the subagents it interrupted before it looks for ones that work again. */
+const DRAIN_LOOK_MS = 500
+/** The pause between two looks of a release. */
+const DRAIN_PAUSE_MS = 20
 /** How long one wait that collects a job's end runs; one that ends with the job running is followed by the next. */
 const COLLECT_WAIT_MS = 10 * 60_000
 
@@ -134,34 +138,48 @@ export async function collectJob(ctx: Context, sessionId: string, job: { id: str
 }
 
 /**
- * Release the worker's live subagents, for a bounded time. DSH delivers each one's end to the worker before the release
- * returns, which wakes it, so the worker's turn is cancelled after, keeping its inbox when `keepInbox`, and the stop ends
- * with that turn. Its Session still admits subagents.
+ * Release the worker's live subagents, for a bounded time. DSH delivers each one's end to its parent before the release
+ * returns, which wakes it: a subagent that heard so of its own subagent is stopped again, and the worker's turn is cancelled
+ * after, keeping its inbox when `keepInbox`, and the stop ends with that turn. Its Session still admits subagents.
+ * @throws when subagents still run once the time is up.
  */
 export async function stopSubagents(ctx: Context, agent: Agent, keepInbox = false): Promise<void> {
   const subagents = subagentsOf(ctx)
   if (!subagents) return
-  // `drainDescendants` closes the live root Agent to new subagents for good, so interrupt each live descendant instead, drop
-  // the parked inbox that would keep it resident, and wait for the tree to settle.
-  const live = (await subagents.listDescendants(agent.id))
+  const listLive = async () => (await subagents.listDescendants(agent.id))
     .filter(entry => entry.kind === 'child' && (entry.activity === 'running' || ctx.agents.get(entry.id)))
     .map(entry => entry.id)
+  let live = await listLive()
   if (!live.length) return
+  const limit = new AbortController()
+  const timer = setTimeout(() => { limit.abort() }, DRAIN_LIMIT_MS)
   try {
-    const failures: unknown[] = []
-    for (const id of live) {
-      try {
-        subagents.interrupt(id, { kind: 'user' })
-        const child = ctx.agents.get(id)
-        if (child && (child.inbox.nextTurn.length || child.inbox.nextStep.length)) child.cancel({ kind: 'user' }, { keepInbox: false })
-      } catch (error) {
-        failures.push(error)
+    // `drainDescendants` closes the live root Agent to new subagents for good, so interrupt each live descendant instead, drop
+    // the parked inbox that would keep it resident, and wait for the tree to settle, until none is left.
+    for (;;) {
+      const failures: unknown[] = []
+      for (const id of live) {
+        try {
+          subagents.interrupt(id, { kind: 'user' })
+          const child = ctx.agents.get(id)
+          if (child && (child.inbox.nextTurn.length || child.inbox.nextStep.length)) child.cancel({ kind: 'user' }, { keepInbox: false })
+        } catch (error) {
+          failures.push(error)
+        }
       }
+      // A subagent woken again keeps this join from ending, so look again after a while.
+      await until(childrenEnd(subagents, agent), limit.signal, DRAIN_LOOK_MS)
+      live = await until(listLive(), limit.signal) || live
+      if (!live.length) return
+      if (limit.signal.aborted) {
+        throw new Error(`Subagents of ${agent.id} still run ${DRAIN_LIMIT_MS / 1000} seconds after their stop: ${live.join(', ')}`,
+          failures.length ? { cause: new AggregateError(failures) } : undefined)
+      }
+      // The join passes over an idle subagent with a parked inbox, so it may end at once.
+      await until(new Promise(() => {}), limit.signal, DRAIN_PAUSE_MS)
     }
-    await until(childrenEnd(subagents, agent), undefined, DRAIN_LIMIT_MS)
-    if (failures.length === 1) throw failures[0]
-    if (failures.length > 1) throw new AggregateError(failures, `Interrupting the subagents of ${agent.id} failed`)
   } finally {
+    clearTimeout(timer)
     if (agent.status !== 'idle') cancelled.add(agent)
     agent.cancel({ kind: 'user' }, { keepInbox })
     await until(agent.whenIdle(), undefined, DRAIN_LIMIT_MS)

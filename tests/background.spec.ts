@@ -62,12 +62,12 @@ it('joins a worker\'s subagents once for the looks that wait on them, as DSH can
   expect(subagents.waitForTreeWork).toHaveBeenCalledTimes(1)
 })
 
-it('gives up a release of subagents that does not end within 10 seconds, and cancels the turn their ends woke', async () => {
+it('reports subagents that still run 10 seconds after their stop, and cancels the turn their ends woke', async () => {
   const { ctx, agent } = setup(() => new Promise(() => {}))
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
     let stopped = false
-    const stopping = stopSubagents(ctx, agent).then(() => { stopped = true })
+    const stopping = expect(stopSubagents(ctx, agent).finally(() => { stopped = true })).rejects.toThrow('Subagents of worker-t1 still run 10 seconds after their stop: child-1')
     await vi.advanceTimersByTimeAsync(9_999)
     expect(stopped).toBe(false)
     await vi.advanceTimersByTimeAsync(1)
@@ -76,38 +76,66 @@ it('gives up a release of subagents that does not end within 10 seconds, and can
   expect(agent.cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: false })
 })
 
-it('interrupts each live subagent, drops its parked inbox and waits for the tree, without closing the worker to new subagents', async () => {
-  const jobs = jobRegistry()
-  const worker = { id: 'worker-t4', status: 'idle', whenIdle: async () => {}, inbox: { nextTurn: [], nextStep: [] }, cancel: vi.fn() } as unknown as
-    Agent & { status: string; cancel: ReturnType<typeof vi.fn> }
-  const parkedChild = { id: 'child-local', status: 'idle', inbox: { nextTurn: [{ id: 'm1' }], nextStep: [] }, cancel: vi.fn() } as unknown as
-    Agent & { cancel: ReturnType<typeof vi.fn> }
-  let settled!: () => void
-  const treeWork = new Promise<boolean>(resolve => { settled = () => resolve(true) })
+/**
+ * A worker with a subagent `outer` that has a subagent `inner`, as DSH runs them. An interrupted one goes idle after `abort` ms
+ * and settles `flush` ms later, unless it works again or has a parked inbox. The end of `inner` starts a turn of an idle
+ * `outer`, and waits in the inbox of a running one.
+ */
+function nested(times: Record<'outer' | 'inner', { abort: number; flush: number }>) {
+  type Node = { id: 'outer' | 'inner'; status: string; inbox: { nextTurn: unknown[]; nextStep: unknown[] }; cancel: ReturnType<typeof vi.fn> }
+  const worker = { id: 'worker-t4', status: 'idle', whenIdle: async () => {}, inbox: { nextTurn: [], nextStep: [] }, cancel: vi.fn() }
+  const live = new Map<string, Node>()
+  const parked = (node: Node) => node.inbox.nextTurn.length + node.inbox.nextStep.length > 0
+  const settleSoon = (node: Node) => setTimeout(() => {
+    if (node.status !== 'idle' || parked(node) || !live.delete(node.id)) return
+    const outer = live.get('outer')
+    if (node.id !== 'inner' || !outer) return
+    if (outer.status === 'idle') outer.status = 'running'
+    else outer.inbox.nextStep.push('inner settled')
+  }, times[node.id].flush)
+  for (const id of ['outer', 'inner'] as const) {
+    const node: Node = { id, status: 'running', inbox: { nextTurn: [], nextStep: [] },
+      cancel: vi.fn(() => { node.inbox.nextTurn.length = 0; node.inbox.nextStep.length = 0; settleSoon(node) }) }
+    live.set(id, node)
+  }
+  const outer = live.get('outer')!
   const subagents = {
-    waitForTreeWork: vi.fn(() => treeWork),
+    // DSH passes over idle subagents with a parked inbox.
+    waitForTreeWork: vi.fn(async () => {
+      while ([...live.values()].some(node => node.status !== 'idle' || !parked(node))) await new Promise(resolve => setTimeout(resolve, 1))
+      return true
+    }),
     listDescendants: vi.fn(async () => [
-      { kind: 'child', id: 'child-local', activity: 'running' },
-      { kind: 'child', id: 'child-external', activity: 'running' },
-      { kind: 'child', id: 'child-done', activity: 'inactive' },
-      { kind: 'diagnostic', id: 'child-corrupt', reason: 'corrupt' },
+      ...['outer', 'inner'].map(id => ({ kind: 'child', id, activity: live.has(id) ? 'running' : 'inactive' })),
+      { kind: 'diagnostic', id: 'corrupt', reason: 'corrupt' },
     ]),
-    interrupt: vi.fn((id: string) => { if (id === 'child-external') settled() }),
+    interrupt: vi.fn((id: string) => {
+      const node = live.get(id)
+      if (node) setTimeout(() => { node.status = 'idle'; settleSoon(node) }, times[node.id].abort)
+    }),
     drainDescendants: vi.fn(async () => {}),
   }
-  const agents = new Map<string, Agent>([[worker.id, worker], [parkedChild.id, parkedChild]])
-  const services: Record<string, unknown> = { jobs: jobs.service, subagents }
-  const ctx = { get: (name: string) => services[name], agents: { get: (id: string) => agents.get(id) } } as unknown as Context
+  const ctx = { get: (name: string) => name === 'subagents' ? subagents : undefined, agents: { get: (id: string) => live.get(id) } } as unknown as Context
+  return { ctx, worker: worker as unknown as Agent, live, outer, subagents }
+}
 
+it('stops a subagent again that the end of its own subagent woke, without closing the worker to new subagents', async () => {
+  // `outer` is idle, its last flush running, when `inner` ends.
+  const { ctx, worker, live, subagents } = nested({ outer: { abort: 0, flush: 60 }, inner: { abort: 0, flush: 10 } })
   await stopSubagents(ctx, worker)
-  expect(subagents.listDescendants).toHaveBeenCalledWith('worker-t4')
-  expect(subagents.interrupt).toHaveBeenCalledTimes(2)
-  expect(subagents.interrupt).toHaveBeenCalledWith('child-local', { kind: 'user' })
-  expect(subagents.interrupt).toHaveBeenCalledWith('child-external', { kind: 'user' })
-  expect(parkedChild.cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: false })
-  expect(subagents.waitForTreeWork).toHaveBeenCalledWith(worker)
+  expect([...live.keys()]).toEqual([])
+  expect(subagents.interrupt.mock.calls.filter(([id]) => id === 'outer').length).toBeGreaterThan(1)
+  expect(subagents.interrupt).not.toHaveBeenCalledWith('corrupt', expect.anything())
   expect(subagents.drainDescendants).not.toHaveBeenCalled()
-  expect(worker.cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: false })
+  expect(worker.cancel).toHaveBeenCalledExactlyOnceWith({ kind: 'user' }, { keepInbox: false })
+})
+
+it('drops the end of its own subagent that a stopping subagent still received, which would keep it resident', async () => {
+  // `outer` still aborts when `inner` ends.
+  const { ctx, worker, live, outer } = nested({ outer: { abort: 60, flush: 0 }, inner: { abort: 0, flush: 10 } })
+  await stopSubagents(ctx, worker)
+  expect([...live.keys()]).toEqual([])
+  expect(outer.cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: false })
 })
 
 it('does not cancel the worker when all its listed subagents already ended', async () => {

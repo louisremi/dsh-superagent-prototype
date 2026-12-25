@@ -518,3 +518,10 @@ it('reads worker transcripts page by page from the flushed Session log', async (
   const message = JSON.parse((await read(`ticket/${ticket.id}/message/1`) as { text: string }).text) as { type: string; message: { role: string } }
   expect(message).toMatchObject({ type: 'assistant/message', message: { role: 'assistant' } })
 })
+
+it('reads a worker transcript while another Session cannot be flushed', async () => {
+  const { ticket } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  const { flush } = storeTranscript([{ type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'First prompt' }] } }])
+  flush.mockRejectedValueOnce(new AggregateError([new Error('lost write ownership')], 'Flushing session-other failed'))
+  expect(await read(`ticket/${ticket.id}/transcript`)).toMatchObject({ text: expect.stringContaining('First prompt') })
+})

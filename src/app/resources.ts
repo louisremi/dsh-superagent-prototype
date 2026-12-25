@@ -114,7 +114,9 @@ const triggerLine = (trigger: Trigger) => ({ trigger_id: trigger.id, actor: trig
   preview: preview(trigger.text), chars: trigger.text.length, read: `trigger/${trigger.id}` })
 async function transcript(host: ResourceHost, ticketId: string): Promise<readonly SessionEvent[]> {
   const sessionId = workerSessionId(ticketId) as SessionId
+  // The flush covers every open Session and fails with any of them, while the others still flush: read what is stored.
   await host.context.sessionPersistence.flush()
+    .catch((error: unknown) => { host.context.logger.warn('Reading %s after a failed Session flush: %s', sessionId, String(error)) })
   await using handle = await host.context.sessionPersistence.open(sessionId, 'read')
   const events: SessionEvent[] = []
   for (let offset = 0; ; ) {
