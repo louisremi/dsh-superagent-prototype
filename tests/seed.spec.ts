@@ -42,6 +42,16 @@ describe('parseRoleModel', () => {
     expect(() => parseRoleModel('deepseek-official/')).toThrow(/provider\/model/)
     expect(() => parseRoleModel('deepseek-official/deepseek-chat:')).toThrow(/provider\/model/)
   })
+
+  it('keeps a colon that belongs to the model id', () => {
+    expect(parseRoleModel('ollama/llama3:8b')).toEqual({ provider: 'ollama', model: 'llama3:8b' })
+    expect(parseRoleModel('openrouter/deepseek/deepseek-r1:free')).toEqual({ provider: 'openrouter', model: 'deepseek/deepseek-r1:free' })
+    expect(parseRoleModel('ollama/llama3:8b:high')).toEqual({ provider: 'ollama', model: 'llama3:8b', reasoningEffort: 'high' })
+  })
+
+  it.each(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])('splits off the reasoning effort %s', effort => {
+    expect(parseRoleModel(`openrouter/vendor/model:${effort}`)).toEqual({ provider: 'openrouter', model: 'vendor/model', reasoningEffort: effort })
+  })
 })
 
 describe('resolveSeedPlan', () => {
