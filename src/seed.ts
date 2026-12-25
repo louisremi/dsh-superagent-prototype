@@ -156,7 +156,13 @@ function parseCsv(value: string | undefined): string[] | undefined {
   return value.split(',').map(item => item.trim()).filter(Boolean)
 }
 
-/** Parse a role model env value (`provider/model` or `provider/model:effort`, or `none`/`default` to inherit). */
+/** The effort ids DSH's model providers offer. Only these are split off a model value, since model ids may contain colons (`llama3:8b`). */
+const REASONING_EFFORTS: readonly string[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+
+/**
+ * Parse a role model env value (`provider/model` or `provider/model:effort`, or `none`/`default` to inherit).
+ * A suffix that is not a known effort stays part of the model id; a seed file can name any model and effort separately.
+ */
 export function parseRoleModel(spec: string, name = 'model'): RoleModel | null {
   const trimmed = spec.trim()
   if (!trimmed || trimmed.toLowerCase() === 'none' || trimmed.toLowerCase() === 'default') return null
@@ -167,9 +173,10 @@ export function parseRoleModel(spec: string, name = 'model'): RoleModel | null {
   const provider = trimmed.slice(0, slash).trim()
   const rest = trimmed.slice(slash + 1).trim()
   const colon = rest.lastIndexOf(':')
-  const model = (colon > 0 ? rest.slice(0, colon) : rest).trim()
-  const effort = colon > 0 ? rest.slice(colon + 1).trim() : ''
-  if (!provider || !model || (colon > 0 && !effort)) {
+  const suffix = rest.slice(colon + 1).trim()
+  const effort = colon > 0 && REASONING_EFFORTS.includes(suffix) ? suffix : undefined
+  const model = effort ? rest.slice(0, colon).trim() : rest
+  if (!provider || !model || (colon > 0 && !suffix)) {
     throw new Error(`${name} must be formatted as provider/model or provider/model:effort, got ${JSON.stringify(spec)}`)
   }
   return RoleModelSchema.parse({ provider, model, ...effort ? { reasoningEffort: effort } : {} })
