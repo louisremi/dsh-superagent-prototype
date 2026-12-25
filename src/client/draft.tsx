@@ -9,13 +9,13 @@ import { Button } from './controls.tsx'
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
-const LIST_KEYS = ['id', 'chatId']
+const LIST_KEYS = ['id', 'chatId', 'channelId']
 const named = (list: unknown[], field: string) =>
   list.every(item => isRecord(item) && typeof item[field] === 'string') && new Set(list.map(item => (item as Record<string,
     unknown>)[field])).size === list.length
 /**
  * Three-way merge between `base`, local `mine`, and remote `theirs`.
- * Merges objects by key and arrays of keyed records (`id` or `chatId`) by element: a key or element removed by one side is
+ * Merges objects by key and arrays of keyed records (`id`, `chatId` or `channelId`) by element: a key or element removed by one side is
  * deleted if the other side left it unchanged; a removal against a modification keeps `mine` and is recorded in `conflicts`.
  */
 export function merge3(base: unknown, mine: unknown, theirs: unknown, conflicts: string[][] = [], path: string[] = []): unknown {

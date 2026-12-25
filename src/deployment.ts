@@ -1,5 +1,6 @@
 /** Plugin configuration and startup verification for repository access and agent CLI identities. */
 import { DEFAULT_PROMPT_MAX_CHARS, LIMITS } from './limits.ts'
+import { createHash } from 'node:crypto'
 import { accessSync, constants, statSync } from 'node:fs'
 import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import type { Volatile } from '@deepseek-ai/cordis'
@@ -7,6 +8,7 @@ import s from '@deepseek-ai/schemastery'
 import { z } from 'zod'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import { runAsWorker, sameDirectory, withoutDirectory, workerBin } from './infra/environment.ts'
+import { readToken, slackCall, slackOutage } from './infra/slack-api.ts'
 import { SetupError } from './setup.ts'
 
 const reason = (error: unknown): string => error instanceof Error ? error.message : String(error)
@@ -70,15 +72,23 @@ export const GithubAccountsSchema = z.object({
   cli: z.string().trim().default(''),
 })
 export const FeishuBotSchema = z.object({ cli: z.string().trim().default('') })
+const tokenFile = z.string().trim().regex(/^(\/.*)?$/, 'Absolute path').default('')
+/** The files that hold the Slack app's bot token and app-level token; the settings hold only their paths. */
+export const SlackBotSchema = z.object({ botTokenFile: tokenFile, appTokenFile: tokenFile })
 /** Source configuration keys that affect deployment setup and trigger a restart when changed. */
-export const SETUP_FIELDS: Readonly<Record<string, readonly string[]>> = { github: Object.keys(GithubAccountsSchema.shape), feishu: Object.keys(FeishuBotSchema.shape) }
+export const SETUP_FIELDS: Readonly<Record<string, readonly string[]>> = { github: Object.keys(GithubAccountsSchema.shape), feishu: Object.keys(FeishuBotSchema.shape),
+  slack: Object.keys(SlackBotSchema.shape) }
 
 export interface Deployment extends Machine {
   repository: string
   github: { cli: string; login: string; noreply: string }
   feishu?: FeishuBot
+  slack?: SlackBot
 }
 export interface FeishuBot { cli: string; appId: string; brand: 'feishu' | 'lark'; botId: string; name: string }
+/** `userId` (`U…`) is who the bot posts and is mentioned as, `botId` (`B…`) the integration its messages name; `url` is the workspace's. */
+export interface SlackBot { botTokenFile: string; appTokenFile: string; userId: string; botId: string; name: string; teamId: string; enterpriseId?: string
+  url: string }
 
 /** Resolve a command name or absolute path to an executable file, ignoring the worker shim directory. */
 export function executable(name: string, path: string, exclude?: string): string {
@@ -151,4 +161,44 @@ export async function resolveFeishuBot(machine: Machine, feishu: unknown, probe:
   const info = parsed(BotInfo, (await run('api', 'GET', '/open-apis/bot/v3/info', '--as', 'bot', '--format', 'ndjson')).split('\n')[0] ?? '')
   if (!info) return fail(new SetupError('feishuNoBot'))
   return { cli, appId: status.appId, brand: status.brand, botId: info.bot.open_id, name: info.bot.app_name }
+}
+
+const SlackIdentity = z.object({ url: z.url({ protocol: /^https$/ }), user: z.string(), user_id: z.string(), team_id: z.string(),
+  bot_id: z.string().optional(), enterprise_id: z.string().nullish() })
+/** The bot last found behind a bot token, which is named by its hash. */
+export interface KnownSlackBot { token: string; identity: z.infer<typeof SlackIdentity> }
+/** Longest setup waits for each Slack answer; other Sources wait with it. */
+const SLACK_CHECK_MS = 10_000
+/**
+ * Verify that the two token files hold a bot token and an app-level token that Slack accepts. A user token is refused: with it
+ * the host and the workers would act as that person. While Slack cannot be reached, the bot found before by the same token,
+ * kept in `known`, stands in, and the Source's connection retries by itself.
+ * @throws SetupError `slackUnreachable` when there is none.
+ */
+export async function resolveSlackBot(slack: unknown, signal?: AbortSignal,
+  known?: { get(): KnownSlackBot | undefined; set(bot: KnownSlackBot): void }): Promise<SlackBot | undefined> {
+  const files = SlackBotSchema.parse(slack ?? {})
+  if (!files.botTokenFile && !files.appTokenFile) return undefined
+  for (const field of ['botTokenFile', 'appTokenFile'] as const) if (!files[field]) throw new SetupError('slackTokenUnset', { field })
+  const read = (file: string, kind: 'bot' | 'app') => readToken(file, kind)
+    .catch((error: unknown) => { throw new SetupError('slackTokenUnreadable', { file, output: reason(error) }) })
+  const [bot, app] = [await read(files.botTokenFile, 'bot'), await read(files.appTokenFile, 'app')]
+  const within = () => { const timeout = AbortSignal.timeout(SLACK_CHECK_MS); return signal ? AbortSignal.any([signal, timeout]) : timeout }
+  const token = createHash('sha256').update(bot).digest('hex'), before = known?.get()
+  let identity = before?.token === token ? before.identity : undefined
+  try {
+    identity = SlackIdentity.parse(await slackCall(bot, 'auth.test', {}, within()))
+    if (!identity.bot_id) throw new SetupError('slackNotBot')
+    known?.set({ token, identity })
+    // Slack answers with a single-use address; one that is never opened simply expires.
+    await slackCall(app, 'apps.connections.open', {}, within()).catch((error: unknown) => {
+      if (!slackOutage(error)) throw new SetupError('slackSocketFailed', { output: reason(error) })
+    })
+  } catch (error) {
+    if (error instanceof SetupError) throw error
+    if (!slackOutage(error)) throw new SetupError('slackAuthFailed', { output: reason(error) })
+    if (!identity) throw new SetupError('slackUnreachable', { output: reason(error) })
+  }
+  return { ...files, userId: identity.user_id, botId: identity.bot_id ?? '', name: identity.user, teamId: identity.team_id, url: identity.url,
+    ...identity.enterprise_id ? { enterpriseId: identity.enterprise_id } : {} }
 }

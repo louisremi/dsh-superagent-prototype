@@ -26,7 +26,7 @@ export class Outbox implements OutboxPort {
   /** Record a message receipt and enqueue its delivery effect atomically; duplicate message IDs are ignored. */
   send(message: OutboundMessage): void {
     // Validate IM reply length here; acknowledgements are already validated when decided.
-    if (message.kind === 'reply' && message.channel.source === 'feishu') checkedImText(message.text)
+    if (message.kind === 'reply' && (message.channel.source === 'feishu' || message.channel.source === 'slack')) checkedImText(message.text)
     const { store, effects } = this.host
     store.atomic(() => { if (store.receipts.add(message)) effects.enqueue('reply', message.id, {}) })
   }
@@ -46,7 +46,7 @@ export class Outbox implements OutboxPort {
     if (!sources.channelAllowed(receipt.channel)) { store.receipts.settle(receipt, 'channelIgnored'); return }
     // A permanently unreachable target (such as a recalled message or deleted Issue) settles as `channelGone` so its receipt prevents retries.
     const result = await sources.send(receipt, commands)
-    if (result === 'waiting') throw new Later('The Source is not installed')
+    if (result === 'waiting') throw new Later('The Source is not installed, or cannot send now')
     store.receipts.settle(receipt, result === 'gone' ? 'channelGone' : 'sent')
   }
 }

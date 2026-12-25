@@ -15,6 +15,7 @@ import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, SettingsSch
 import { feishuKind } from '../sources/feishu.ts'
 import { githubKind } from '../sources/github.ts'
 import type { SourceKind } from '../sources/kind.ts'
+import { slackKind } from '../sources/slack.ts'
 import { PromptConfigSchema, SKILL_NAME, TEAM_SECTIONS, builtInPart, defaultPrompts, missingPlaceholders, type PromptConfig, type TeamSection } from './prompts.ts'
 
 /** Why configuration writes are disabled, or `null` when writable. */
@@ -35,6 +36,7 @@ const SOURCE_ID = /^[a-z][a-z0-9-]*$/
 export const BUILTIN_SOURCES: Readonly<Record<string, SourceKind<Record<string, unknown>>>> = {
   github: githubKind as unknown as SourceKind<Record<string, unknown>>,
   feishu: feishuKind as unknown as SourceKind<Record<string, unknown>>,
+  slack: slackKind as unknown as SourceKind<Record<string, unknown>>,
 }
 const YAML_FILE = /\.ya?ml$/, MARKDOWN_FILE = /\.md$/
 /** Keys an override file may be named by: path segments that cannot leave the overrides folder. */
