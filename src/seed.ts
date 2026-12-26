@@ -1,5 +1,6 @@
 /**
- * Fork: declarative first-start seeding, config folder scaffolding (`--init`), and SQLite-to-YAML migration (`--export`).
+ * Fork: declarative first-start seeding, config folder scaffolding (`--init`) and validation (`--check`), and SQLite-to-YAML
+ * migration (`--export`).
  * Reuses the plugin's own ConfigStore, Store, SourceRegistry, Policy, Eval, Executor and Prompts schemas so generated
  * YAML/Markdown config folders match panel saves and fail closed on any invalid setting.
  */
@@ -7,7 +8,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
-import { hasConfigFiles, normalizeIdentityList, writeConfigDir } from './app/config-store.ts'
+import { ConfigStore, hasConfigFiles, loadConfigDir, normalizeIdentityList, writeConfigDir } from './app/config-store.ts'
 import { PromptConfigSchema, defaultPrompts, validatePrompts, type PromptConfig } from './app/prompts.ts'
 import { Store } from './app/store.ts'
 import { FORK_RULES, FORK_RULE_GITHUB_CONFIG, applyForkRules } from './fork-rules.ts'
@@ -104,6 +105,10 @@ export const SEED_ENV_KEYS = [
   'DSH_SUPERAGENT_COMMIT_AUTHOR',
   'DSH_SUPERAGENT_DISCLOSURE_LINE',
 ] as const
+/** The seed variables that also apply beside a config folder that exists already: the checkout and the pause, which are not in it. */
+const KEPT_CONFIG_ENV_KEYS: ReadonlySet<string> = new Set([
+  'DSH_SUPERAGENT_GITHUB_REPOSITORY', 'DSH_SUPERAGENT_REPO_DIR', 'DSH_SUPERAGENT_AUTO_CLONE', 'DSH_SUPERAGENT_PAUSED',
+])
 
 export interface SeedPlan {
   readonly settings: Settings
@@ -113,6 +118,8 @@ export interface SeedPlan {
   readonly repoDir: string
   readonly autoClone: boolean
   readonly hasConfig: boolean
+  /** The pause the environment or the seed file asks for; absent when neither does and `settings.paused` is a default. */
+  readonly requestedPause?: boolean
 }
 
 const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`
@@ -328,7 +335,8 @@ export function resolveSeedPlan(options: {
   const githubEnabled = envGithubEnabled ?? seedGithub?.enabled ?? readyForGithub
 
   const envPaused = parseBool(readEnv(env, 'DSH_SUPERAGENT_PAUSED'), 'DSH_SUPERAGENT_PAUSED')
-  const paused = envPaused ?? seed?.paused ?? !readyForGithub
+  const requestedPause = envPaused ?? seed?.paused
+  const paused = requestedPause ?? !readyForGithub
 
   // --- Other Sources (Feishu, Slack + any additional sources declared in seed file) ---
   const validatedSources: Settings['sources'] = {
@@ -412,6 +420,7 @@ export function resolveSeedPlan(options: {
     repoDir,
     autoClone,
     hasConfig,
+    ...requestedPause !== undefined ? { requestedPause } : {},
   }
 }
 
@@ -438,6 +447,30 @@ export function writeSeedDatabase(dbPath: string, plan: SeedPlan, configDir?: st
     try { store.setPaused(paused) } finally { store.close() }
   } })
   return targetDir
+}
+
+/**
+ * Load `configDir` as dsh-superagent does at startup, without changing it.
+ * @returns What dsh-superagent accepts and only logs: overrides it does not use, or that lack a placeholder of their template.
+ * @throws When dsh-superagent would refuse to start with the folder.
+ */
+export function checkConfigDir(configDir: string): string[] {
+  const config = new ConfigStore(resolve(configDir), { readOnly: true })
+  return [
+    ...config.unusedOverrides().map(part => `prompts/overrides/${part}.md names no built-in prompt part, so it is not used`),
+    ...config.incompleteOverrides().map(({ part, missing }) => `prompts/overrides/${part}.md lacks ${missing.join(', ')}`),
+  ]
+}
+
+/**
+ * Seed only the operational `paused` state beside a config folder that exists already, such as one mounted from a Git checkout.
+ * The folder is checked and never written, so it may be read-only. Its files say what should run, so nothing is paused unless
+ * the environment or the seed file asks for it.
+ */
+export function seedBesideConfigDir(dbPath: string, plan: SeedPlan, configDir: string): void {
+  loadConfigDir(resolve(configDir))
+  const store = new Store(dbPath)
+  try { store.setPaused(plan.requestedPause ?? false) } finally { store.close() }
 }
 
 /** Scaffold a fresh default configuration folder (`eval.yaml`, `executor.yaml`, `policy.yaml`, `sources/github.yaml`); without prompt files, every prompt follows the built-in text. */
@@ -495,38 +528,48 @@ export function exportFromDatabase(dbPath: string, configDir?: string, options: 
 }
 
 function runCli(argv: string[]): void {
-  let mode: 'resolve' | 'write' | 'init' | 'export' | undefined
+  let mode: 'resolve' | 'write' | 'init' | 'export' | 'check' | undefined
   let dbPath = ''
   let configDir: string | undefined
   let seedJsonPath: string | undefined
   let workspaceHasGit: boolean | undefined
   let workspaceRoot = '/workspace'
   let force = false
+  let keepConfig = false
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!
     if (arg === '--resolve') mode = 'resolve'
     else if (arg === '--write') { mode = 'write'; dbPath = argv[++i] ?? '' }
     else if (arg === '--init') { mode = 'init'; configDir = argv[++i] ?? '' }
+    else if (arg === '--check') { mode = 'check'; configDir = argv[++i] ?? '' }
     else if (arg === '--export') { mode = 'export'; dbPath = argv[++i] ?? '' }
     else if (arg === '--config-dir') configDir = argv[++i] ?? ''
     else if (arg === '--seed-json') seedJsonPath = argv[++i] ?? ''
     else if (arg === '--workspace-has-git') workspaceHasGit = true
     else if (arg === '--workspace-root') workspaceRoot = argv[++i] ?? ''
     else if (arg === '--force') force = true
+    else if (arg === '--keep-config') keepConfig = true
     else throw new Error(`Unknown option: ${arg}`)
   }
   if (!mode) {
-    throw new Error('Usage: seed.js --resolve | --write <db-path> [--config-dir <dir>] [--seed-json <file>] [--workspace-root <dir>] [--force] | --init <config-dir> [--force] | --export <db-path> [--config-dir <dir>] [--force]')
+    throw new Error('Usage: seed.js --resolve | --write <db-path> [--config-dir <dir>] [--seed-json <file>] [--workspace-root <dir>] [--force | --keep-config] | --init <config-dir> [--force] | --check <config-dir> | --export <db-path> [--config-dir <dir>] [--force]')
   }
   if ((mode === 'write' || mode === 'export') && !dbPath) throw new Error(`--${mode} requires a database path`)
-  if (mode === 'init' && !configDir) throw new Error('--init requires a config directory path')
+  if ((mode === 'init' || mode === 'check') && !configDir) throw new Error(`--${mode} requires a config directory path`)
+  if (keepConfig && (mode !== 'write' || force)) throw new Error('--keep-config goes with --write, and not with --force')
   if (configDir === '') throw new Error('--config-dir requires a directory path')
   if (seedJsonPath === '') throw new Error('--seed-json requires a file path')
 
   if (mode === 'init') {
     const written = initConfigDir(configDir!, { force })
     process.stdout.write(JSON.stringify({ configDir: written }) + '\n')
+    return
+  }
+
+  if (mode === 'check') {
+    const warnings = checkConfigDir(configDir!)
+    process.stdout.write(JSON.stringify({ configDir: resolve(configDir!), warnings }) + '\n')
     return
   }
 
@@ -551,7 +594,15 @@ function runCli(argv: string[]): void {
     return
   }
 
-  writeSeedDatabase(dbPath, plan, configDir, { force })
+  const targetDir = resolve(configDir || process.env.DSH_SUPERAGENT_CONFIG_DIR?.trim() || join(dirname(dbPath), 'config'))
+  if (keepConfig && hasConfigFiles(targetDir)) {
+    seedBesideConfigDir(dbPath, plan, targetDir)
+    const ignored = SEED_ENV_KEYS.filter(name => !KEPT_CONFIG_ENV_KEYS.has(name) && readEnv(process.env, name) !== undefined)
+    if (ignored.length) process.stderr.write(`Settings come from ${targetDir}, so these variables have no effect: ${ignored.join(', ')}\n`)
+    if (seedJson !== undefined) process.stderr.write(`Settings come from ${targetDir}, so the seed file has no effect beyond the repository and the pause\n`)
+  } else {
+    writeSeedDatabase(dbPath, plan, targetDir, { force })
+  }
   if (existsSync(`${dbPath}-wal`)) throw new Error(`Seeded database left a WAL file behind: ${dbPath}-wal`)
 }
 
